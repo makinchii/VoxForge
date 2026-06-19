@@ -17,7 +17,8 @@
 - The first pass route streams text only from `/api/openinfer/text`.
 - `/api/openinfer/text` remains a generic provider text stream.
 - VoxForge owns the proposal schema, context packet, validation rules, and future application path.
-- Structured proposal generation should later happen through a VoxForge agent route such as `/api/agent/plan`, not in this pass.
+- `/api/agent/plan` is the VoxForge proposal route boundary. Its first scaffold returns non-executing proposal drafts only.
+- Structured OpenInfer-backed proposal generation comes later; the current planning route does not call OpenInfer.
 - Do not connect the UI to OpenInfer until the manual editor state and AI/manual contract are stable.
 
 ## Initial Request Intent
@@ -54,5 +55,5 @@ Future proposal flow:
 - Do not implement auth-gated usage yet.
 - Do not implement billing, rate limiting, prompt history storage, or analytics yet.
 - Do not execute AI scene mutations automatically yet.
-- Do not add `/api/agent/plan` yet.
+- Do not connect `/api/agent/plan` to UI yet.
 - Do not add patch execution or scene mutation yet.

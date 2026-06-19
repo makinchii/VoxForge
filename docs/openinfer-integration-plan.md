@@ -62,14 +62,16 @@ The `/api/openinfer/*` routes are provider adapters. They should handle OpenInfe
 
 The `/api/agent/*` routes are VoxForge-specific. They should build prompts, summarize scenes, include selection/scope, list available actions/templates, call OpenInfer through the provider layer, parse JSON patches, validate patch shape, and return validated proposals or validation errors.
 
-First-pass route target: keep `/api/openinfer/text` as generic provider infrastructure. The browser should call VoxForge routes only when the UI integration pass is ready; it must not call OpenInfer directly. Structured proposal generation should later use a VoxForge-owned route such as `/api/agent/plan`, but that route is not part of this pass.
+First-pass provider target: keep `/api/openinfer/text` as generic provider infrastructure. The browser should call VoxForge routes only when the UI integration pass is ready; it must not call OpenInfer directly.
+
+First-pass agent target: `/api/agent/plan` is VoxForge-owned proposal infrastructure. It currently returns deterministic, non-executing proposal scaffolds with `executable: false` and `validationStatus: "not_validated"`. It does not call OpenInfer yet, does not parse model JSON, does not validate operations, and does not mutate scenes.
 
 Route responsibilities:
 
 - `/api/openinfer/text`: sends text-only requests to OpenInfer and streams output.
 - `/api/openinfer/vision`: sends image/text requests to OpenInfer and streams output.
 - `/api/openinfer/models`: reports configured provider/model status for the UI.
-- `/api/agent/plan`: future route that creates a scoped AI edit request and returns a previewable, non-executable proposal draft.
+- `/api/agent/plan`: creates a scoped AI planning response and returns a previewable, non-executable proposal draft. The current scaffold response contains no operations.
 - `/api/agent/build`: future-only route that may request faster application but must still require app-side validation, conflict checks, confirmation gates, and undo integration.
 
 ## 5. Core Workflows

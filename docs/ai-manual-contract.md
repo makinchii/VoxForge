@@ -8,6 +8,8 @@ The project stores the truth. The model receives compact context. The model retu
 
 OpenInfer is provider infrastructure. It streams model output, but it does not own the VoxForge proposal schema, validation rules, scene graph, editor state, history, or undo model.
 
+`/api/agent/plan` is VoxForge proposal infrastructure. Its first implementation returns a non-executing proposal scaffold only. It is safe to call server-side later from UI work, but it does not currently call OpenInfer, validate operations, execute patches, mutate scenes, or write history.
+
 ## Manual Mode Ownership
 
 Manual Mode owns direct user intent and committed editor state.

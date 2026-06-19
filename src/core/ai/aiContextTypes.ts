@@ -2,6 +2,7 @@ export type { Vec3 } from "@/core/scene/sceneTypes";
 export type * from "./aiModeTypes";
 export type * from "./contextPacketTypes";
 export type * from "./operationVocabularyTypes";
+export type * from "./planRouteTypes";
 export type * from "./proposalTypes";
 export type * from "./proposalValidationTypes";
 

@@ -60,3 +60,17 @@ The app remains responsible for validation, preview, acceptance, rejection, hist
 Source assets and templates are reusable definitions. Scenes contain placed instances and scene-owned layers. Normal edits should affect selected placed instances, selected components, or active scene layers. Normal edits must not mutate source assets unless the user explicitly enters source-edit mode or chooses to apply changes back to source.
 
 This pass does not implement live JSON patch generation. It only provides type and documentation groundwork for future structured proposal generation.
+
+## Planning Route Boundary
+
+`/api/agent/plan` is the server-side VoxForge planning boundary for future AI proposal previews. The route accepts a prompt, defaults to Plan Mode, may accept compact context packet fields, and returns a non-executing proposal scaffold.
+
+The current route response is intentionally conservative:
+
+- `type: "ai_proposal"` inside the proposal.
+- `executable: false`.
+- `validationStatus: "not_validated"`.
+- Empty operations.
+- Explicit notes that no scene changes were applied.
+
+The route does not connect UI, call OpenInfer, parse model output, validate operations, execute patches, mutate scenes, or write history. Those remain future work.

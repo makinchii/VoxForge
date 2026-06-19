@@ -35,3 +35,5 @@ Scene data should be summarized before sending to OpenInfer. Do not send the ent
 Source assets and templates are reusable definitions stored conceptually under project assets. Scenes contain placed instances and scene-owned layers. Normal manual or AI-assisted edits should affect selected placed instances, selected components, or active scene layers. Source assets should change only in explicit source-edit mode or when the user chooses to apply changes back to source.
 
 AI proposal records should remain non-executable until app-side validation. Accepted AI edits and manual edits should eventually share the same history and undo model.
+
+The first `/api/agent/plan` scaffold does not write to this conceptual project structure. Prompt history, accepted patches, rejected patches, and inference logs remain future persistence concepts.

@@ -1,7 +1,7 @@
 import type { ThreeEvent } from "@react-three/fiber";
 
 import { filterHiddenObjects, getMaterialColor } from "@/core/scene/sceneUtils";
-import type { Bounds, Vec3, VoxelObject, VoxelScene } from "@/core/scene/sceneTypes";
+import type { Bounds, Vec3, ViewportRenderMode, VoxelObject, VoxelScene } from "@/core/scene/sceneTypes";
 
 type VoxelRendererProps = {
   scene: VoxelScene;
@@ -9,7 +9,7 @@ type VoxelRendererProps = {
   selectedComponentId?: string;
   hiddenObjectIds?: string[];
   showBounds?: boolean;
-  displayMode?: "lit" | "solid";
+  displayMode?: ViewportRenderMode;
   onObjectPointerDown?: (objectId: string) => void;
   onComponentPointerDown?: (objectId: string, componentId: string) => void;
 };
@@ -61,7 +61,7 @@ export function VoxelRenderer({
                           color={getMaterialColor(scene, voxel.materialId)}
                           emissive={highlighted ? (componentSelected ? "#38bdf8" : "#facc15") : "#000000"}
                           emissiveIntensity={highlighted ? 0.22 : 0}
-                          roughness={0.72}
+                          roughness={displayMode === "studio" ? 0.6 : 0.72}
                         />
                       )}
                     </mesh>

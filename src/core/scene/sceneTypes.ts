@@ -53,6 +53,22 @@ export type VoxelScene = {
   objects: VoxelObject[];
 };
 
+export type ViewportBackgroundPreset = "dark" | "slate" | "sky" | "studio";
+
+export type ViewportLightingPreset = "off" | "editor" | "studio" | "sunset";
+
+export type ViewportRenderMode = "lit" | "solid" | "studio";
+
+export type ViewportRenderSettings = {
+  renderMode?: ViewportRenderMode;
+  background?: ViewportBackgroundPreset;
+  lighting?: ViewportLightingPreset;
+  shadowsEnabled?: boolean;
+  ambientIntensity?: number;
+  sunIntensity?: number;
+  sunDirection?: Vec3;
+};
+
 export type SceneSelection =
   | { type: "none" }
   | { type: "scene" }

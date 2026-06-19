@@ -61,7 +61,7 @@ The `/api/openinfer/*` routes are provider adapters. They should handle OpenInfe
 
 The `/api/agent/*` routes are VoxForge-specific. They should build prompts, summarize scenes, include selection/scope, list available actions/templates, call OpenInfer through the provider layer, parse JSON patches, validate patch shape, and return validated proposals or validation errors.
 
-First-pass route target: implement `/api/openinfer/text` before `/api/openinfer/vision`, `/api/openinfer/models`, `/api/agent/plan`, or `/api/agent/build`. The AI panel can show configured model status locally until model/status routes exist.
+First-pass route target: implement `/api/openinfer/text` before `/api/openinfer/vision`, `/api/openinfer/models`, `/api/agent/plan`, or `/api/agent/build`. The browser should call VoxForge routes only; it must not call OpenInfer directly. The first pass streams text only, and structured patch generation comes later.
 
 Route responsibilities:
 

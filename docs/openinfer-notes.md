@@ -2,9 +2,11 @@
 
 ## Required Backend
 
-- Endpoint: `https://platform.openinfer.io/v1/responses`
+- Base URL: `https://platform.openinfer.io/v1`
+- Endpoint: `/responses`
+- Full endpoint: `https://platform.openinfer.io/v1/responses`
 - Model: `@oi/beta`
-- Responses must stream.
+- Requests must set `stream: true`.
 - API keys must remain server-side and must never be sent to the browser.
 
 ## Integration Direction
@@ -12,6 +14,8 @@
 - Implement OpenInfer access through a server-side route or server action only.
 - The client should call VoxForge's own route, not OpenInfer directly.
 - Stream response chunks from the server route to the client.
+- The first pass route streams text only from `/api/openinfer/text`.
+- Structured JSON patch generation comes later through the AI scene contract.
 - Treat the first route as visible product infrastructure: the AI panel should show provider status, model `@oi/beta`, streaming state, output text, and errors.
 - The first pass should connect the AI panel to a server-side streaming text route, even if structured patch generation uses hardcoded fallback patches.
 - Live OpenInfer output should be accumulated from streamed text and displayed in the AI panel.

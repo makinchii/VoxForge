@@ -18,8 +18,16 @@ import {
 } from "lucide-react";
 import { VoxelCanvas } from "@/components/editor/VoxelCanvas";
 import type { VoxForgeProjectMetadata } from "@/core/project/types";
+import {
+  duplicateSceneObject,
+  insertTemplateObject,
+  recolorSceneComponent,
+  recolorSceneObject,
+  removeSceneObject,
+} from "@/core/scene/sceneEditing";
 import { sampleScene } from "@/core/scene/sampleScene";
 import { getSceneObjectCount } from "@/core/scene/sceneUtils";
+import type { TemplateId } from "@/core/templates/templateTypes";
 
 type EditorShellProps = {
   project: VoxForgeProjectMetadata;
@@ -86,10 +94,17 @@ const extraPaletteColors = [
 
 const emptyPaletteSlots = Array.from({ length: 160 }, (_, index) => `empty-${index}`);
 
+const libraryItems: Array<{ label: string; templateId: TemplateId }> = [
+  { label: "House", templateId: "tpl_house_simple" },
+  { label: "Oak", templateId: "tpl_tree_oak_small" },
+  { label: "Pond", templateId: "tpl_pond_small" },
+];
+
 type RightPanelId = "scene" | "inspector" | "ai";
 
 export function EditorShell({ project }: EditorShellProps) {
-  const objectCount = getSceneObjectCount(sampleScene);
+  const [scene, setScene] = useState(sampleScene);
+  const objectCount = getSceneObjectCount(scene);
   const defaultObject =
     sampleScene.objects.find((object) => object.objectId === "house_1") ??
     sampleScene.objects[0];
@@ -110,7 +125,7 @@ export function EditorShell({ project }: EditorShellProps) {
   const [collapsedPanels, setCollapsedPanels] = useState<RightPanelId[]>([]);
   const [, setLatestStatusMessage] = useState("Manual workspace ready.");
   const paletteItems = [
-    ...sampleScene.palette.map((material) => ({
+    ...scene.palette.map((material) => ({
       color: material.color,
       id: material.materialId,
       name: material.name,
@@ -122,7 +137,7 @@ export function EditorShell({ project }: EditorShellProps) {
     })),
   ];
   const selectedObject =
-    sampleScene.objects.find((object) => object.objectId === selectedObjectId) ??
+    scene.objects.find((object) => object.objectId === selectedObjectId) ??
     null;
   const selectedComponent =
     selectedObject?.components.find(
@@ -149,7 +164,7 @@ export function EditorShell({ project }: EditorShellProps) {
   }
 
   function selectObject(objectId: string) {
-    const object = sampleScene.objects.find(
+    const object = scene.objects.find(
       (currentObject) => currentObject.objectId === objectId
     );
 
@@ -161,7 +176,7 @@ export function EditorShell({ project }: EditorShellProps) {
   }
 
   function selectComponent(objectId: string, componentId: string) {
-    const object = sampleScene.objects.find(
+    const object = scene.objects.find(
       (currentObject) => currentObject.objectId === objectId
     );
     const component = object?.components.find(
@@ -176,7 +191,7 @@ export function EditorShell({ project }: EditorShellProps) {
   }
 
   function toggleObjectVisibility(objectId: string) {
-    const object = sampleScene.objects.find(
+    const object = scene.objects.find(
       (currentObject) => currentObject.objectId === objectId
     );
 
@@ -224,6 +239,72 @@ export function EditorShell({ project }: EditorShellProps) {
       currentPanels.includes(panelId)
         ? currentPanels.filter((currentPanelId) => currentPanelId !== panelId)
         : [...currentPanels, panelId]
+    );
+  }
+
+  function insertTemplate(templateId: TemplateId) {
+    const result = insertTemplateObject(scene, { templateId });
+    setScene(result.scene);
+    setSelectedObjectId(result.object?.objectId ?? "");
+    setSelectedComponentId(result.object?.components[0]?.componentId ?? "");
+    setLatestStatusMessage(`${result.object?.name ?? "Object"} inserted.`);
+  }
+
+  function duplicateSelectedObject() {
+    if (!selectedObject) {
+      setLatestStatusMessage("Select an object to duplicate.");
+      return;
+    }
+
+    const result = duplicateSceneObject(scene, selectedObject.objectId);
+    setScene(result.scene);
+    setSelectedObjectId(result.object?.objectId ?? selectedObject.objectId);
+    setSelectedComponentId(result.object?.components[0]?.componentId ?? "");
+    setLatestStatusMessage(`${result.object?.name ?? selectedObject.name} duplicated.`);
+  }
+
+  function deleteSelectedObject() {
+    if (!selectedObject) {
+      setLatestStatusMessage("Select an object to delete.");
+      return;
+    }
+
+    setScene(removeSceneObject(scene, selectedObject.objectId));
+    setHiddenObjectIds((currentHiddenObjectIds) =>
+      currentHiddenObjectIds.filter((objectId) => objectId !== selectedObject.objectId)
+    );
+    setSelectedObjectId("");
+    setSelectedComponentId("");
+    setLatestStatusMessage(`${selectedObject.name} deleted.`);
+  }
+
+  function recolorSelection() {
+    if (!selectedObject || !activeMaterial) {
+      setLatestStatusMessage("Select an object and palette material to recolor.");
+      return;
+    }
+
+    const sceneHasMaterial = scene.palette.some(
+      (material) => material.materialId === activeMaterial.id
+    );
+
+    if (!sceneHasMaterial) {
+      setLatestStatusMessage("Choose a project palette material to recolor.");
+      return;
+    }
+
+    setScene(
+      selectedComponent
+        ? recolorSceneComponent(
+            scene,
+            selectedObject.objectId,
+            selectedComponent.componentId,
+            activeMaterial.id,
+          )
+        : recolorSceneObject(scene, selectedObject.objectId, activeMaterial.id)
+    );
+    setLatestStatusMessage(
+      `${selectedComponent?.name ?? selectedObject.name} recolored ${activeMaterial.name}.`
     );
   }
 
@@ -288,7 +369,7 @@ export function EditorShell({ project }: EditorShellProps) {
       </header>
 
       <main className="grid min-h-0 flex-1 grid-cols-[248px_minmax(0,1fr)_330px] gap-2 overflow-hidden bg-zinc-950 p-2 max-xl:grid-cols-[220px_minmax(0,1fr)_310px] max-lg:grid-cols-[220px_minmax(0,1fr)]">
-        <aside className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden border border-white/10 bg-zinc-900/80 shadow-2xl shadow-black/25">
+        <aside className="grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden border border-white/10 bg-zinc-900/80 shadow-2xl shadow-black/25">
           <section className="border-b border-white/10 p-2">
             <div className="mt-2 grid grid-cols-5 gap-1.5 max-xl:grid-cols-4">
               {toolbarItems.map((tool) => {
@@ -314,6 +395,47 @@ export function EditorShell({ project }: EditorShellProps) {
                   </button>
                 );
               })}
+            </div>
+          </section>
+
+          <section className="border-b border-white/10 p-2">
+            <div className="grid grid-cols-3 gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em]">
+              {libraryItems.map((item) => (
+                <button
+                  className="border border-white/10 bg-zinc-950 px-2 py-2 text-zinc-400 transition hover:border-white/30 hover:bg-white/5 hover:text-zinc-100"
+                  key={item.templateId}
+                  onClick={() => insertTemplate(item.templateId)}
+                  type="button"
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <div className="mt-1.5 grid grid-cols-3 gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em]">
+              <button
+                className="border border-white/10 bg-zinc-950 px-2 py-2 text-zinc-400 transition hover:border-white/30 hover:bg-white/5 hover:text-zinc-100 disabled:text-zinc-700 disabled:hover:border-white/10 disabled:hover:bg-zinc-950"
+                disabled={!selectedObject}
+                onClick={duplicateSelectedObject}
+                type="button"
+              >
+                Duplicate
+              </button>
+              <button
+                className="border border-white/10 bg-zinc-950 px-2 py-2 text-zinc-400 transition hover:border-white/30 hover:bg-white/5 hover:text-zinc-100 disabled:text-zinc-700 disabled:hover:border-white/10 disabled:hover:bg-zinc-950"
+                disabled={!selectedObject}
+                onClick={recolorSelection}
+                type="button"
+              >
+                Recolor
+              </button>
+              <button
+                className="border border-white/10 bg-zinc-950 px-2 py-2 text-zinc-400 transition hover:border-red-400/50 hover:bg-red-500/10 hover:text-red-100 disabled:text-zinc-700 disabled:hover:border-white/10 disabled:hover:bg-zinc-950"
+                disabled={!selectedObject}
+                onClick={deleteSelectedObject}
+                type="button"
+              >
+                Delete
+              </button>
             </div>
           </section>
 
@@ -375,7 +497,7 @@ export function EditorShell({ project }: EditorShellProps) {
               ))}
             </div>
             <div className="hidden items-center gap-1 text-xs text-zinc-500 md:flex">
-              {sampleScene.world.size.join(" x ")}
+              {scene.world.size.join(" x ")}
               <span className="mx-1 text-zinc-700">/</span>
               Snap 1 voxel
             </div>
@@ -424,7 +546,7 @@ export function EditorShell({ project }: EditorShellProps) {
                 hiddenObjectIds={hiddenObjectIds}
                 onComponentPointerDown={selectComponent}
                 onObjectPointerDown={selectObject}
-                scene={sampleScene}
+                scene={scene}
                 selectedComponentId={selectedComponent?.componentId}
                 selectedObjectId={selectedObject?.objectId}
                 showBounds={showBounds}
@@ -463,7 +585,7 @@ export function EditorShell({ project }: EditorShellProps) {
                     {objectCount}
                   </span>
                 </button>
-                {sampleScene.objects.map((object) => {
+                {scene.objects.map((object) => {
                   const hidden = hiddenObjectIds.includes(object.objectId);
 
                   return (

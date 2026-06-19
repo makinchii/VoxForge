@@ -152,6 +152,111 @@ Scenes use an object/component/voxel hierarchy. Objects and components carry sem
 
 Semantic components matter because the AI can edit "the roof" or "the windows" instead of guessing raw coordinates. This improves safety, compact prompting, validation, diff previews, and conflict detection.
 
+## Source Assets, Scene Instances, and Edit Ownership
+
+VoxForge separates reusable source definitions from placed scene content. A tree, house, lantern, roof, dock, or similar voxel object can exist as a reusable source asset/template, while a scene contains placed instances and scene-owned layers. Normal edits should not mutate the original source asset.
+
+Default edit ownership rule:
+
+> Edits go to the active selection. If there is no active selection, edits go to the active scene layer. Source assets are never modified unless the user explicitly enters source-edit mode or chooses Apply to Source.
+
+### Source Asset / Template
+
+- Reusable definition of a voxel object such as a tree, house, lantern, roof, or dock.
+- Stored conceptually under `assets/objects` or `assets/templates` in the project workspace.
+- Should not be modified by normal scene edits.
+
+### Scene Instance
+
+- A placed reference/copy of a source asset inside a scene.
+- Has its own `instanceId`, `sourceAssetId`, `transform`, `name`, `version`, and `overrides`.
+- Can be edited locally without changing the source asset.
+
+### Instance Override
+
+- A local change to one placed instance.
+- Examples include `addedVoxels`, `removedVoxelIds`, `materialOverrides`, and `componentOverrides`.
+- Does not affect other instances or the original source asset.
+
+### Scene Layer / Freeform Layer
+
+- A scene-owned layer for loose voxels, terrain details, annotations, decorations, or cross-object details.
+- If no object/component is selected, new voxels should go to the active scene layer by default.
+
+### Source Edit Mode
+
+- Explicit mode for editing the reusable source asset.
+- Changes here may affect future instances and possibly existing linked instances.
+- Should require clear user intent.
+- AI source-asset edits should require confirmation.
+
+Suggested TypeScript-style data shapes:
+
+```ts
+type SceneObjectInstance = {
+  instanceId: string;
+  sourceAssetId?: string;
+  name: string;
+  transform: Transform;
+  version: number;
+  overrides: InstanceOverrides;
+};
+
+type InstanceOverrides = {
+  addedVoxels: Voxel[];
+  removedVoxelIds: string[];
+  materialOverrides: Record<string, string>;
+  componentOverrides: Record<string, unknown>;
+};
+
+type SceneLayer = {
+  layerId: string;
+  name: string;
+  type: "freeform" | "terrain" | "detail" | "annotation";
+  voxels: Voxel[];
+  version: number;
+};
+
+type EditOwnershipMode =
+  | "scene_layer"
+  | "object_instance"
+  | "object_component"
+  | "source_asset"
+  | "new_object";
+```
+
+Examples:
+
+Example 1: User selects a placed tree instance and adds a voxel.
+
+Result:
+
+- The voxel becomes an instance override on that tree instance.
+- The original tree source asset is unchanged.
+
+Example 2: User opens the Oak Tree source asset and adds a voxel.
+
+Result:
+
+- The source asset changes.
+- Future instances may use the updated source.
+- Existing linked instances may update only if the app supports linked updates later.
+
+Example 3: User adds a voxel near a tree but no object is selected.
+
+Result:
+
+- The voxel goes to the active scene layer or a new freeform object.
+- The tree instance and source asset are unchanged.
+
+Example 4: AI adds vines crossing from a tree to a house wall.
+
+Result:
+
+- Prefer creating a new object or scene layer such as `vines_1`.
+- Do not silently merge the vine voxels into either the tree or the house.
+- If AI must edit both objects, use a multi-target patch with explicit touched targets and validation.
+
 ## 5. Three Scene Representations
 
 ### Full scene data
@@ -270,6 +375,7 @@ type AIEditRequest = {
   scene: SceneSummary;
   selection: SelectionContext;
   scope: EditScope;
+  ownershipMode: EditOwnershipMode;
   availableActions: ActionDefinition[];
   availableTemplates: TemplateDefinition[];
   constraints: {
@@ -311,6 +417,7 @@ Example request for selected `house_1_roof` and prompt "Make this roof more Japa
     "targetVersion": 3
   },
   "scope": "selected_component_only",
+  "ownershipMode": "object_component",
   "availableActions": [
     { "type": "replace_component_with_template" },
     { "type": "recolor_component" }
@@ -343,11 +450,16 @@ type SceneOperation =
   | AddComponentFromTemplateOperation
   | AddVoxelsOperation
   | RemoveVoxelsOperation
+  | AddInstanceVoxelsOperation
+  | AddSceneLayerVoxelsOperation
+  | ModifySourceAssetOperation
   | CreateSceneFromTemplatesOperation;
 
 type BaseOperation = {
   operationId: string;
   type: string;
+  ownershipMode: EditOwnershipMode;
+  touchedTargets: string[];
   reason: string;
 };
 
@@ -434,9 +546,43 @@ type CreateSceneFromTemplatesOperation = BaseOperation & {
   type: "create_scene_from_templates";
   templates: Array<{ templateId: string; objectId: string; transform: Transform }>;
 };
+
+type AddInstanceVoxelsOperation = BaseOperation & {
+  type: "add_instance_voxels";
+  ownershipMode: "object_instance";
+  instanceId: string;
+  expectedTargetVersion: number;
+  voxels: Voxel[];
+};
+
+type AddSceneLayerVoxelsOperation = BaseOperation & {
+  type: "add_scene_layer_voxels";
+  ownershipMode: "scene_layer";
+  layerId: string;
+  expectedTargetVersion: number;
+  voxels: Voxel[];
+};
+
+type ModifySourceAssetOperation = BaseOperation & {
+  type: "modify_source_asset";
+  ownershipMode: "source_asset";
+  sourceAssetId: string;
+  expectedTargetVersion: number;
+  operations: SceneOperation[];
+  requiresExplicitConfirmation: true;
+};
 ```
 
-Use high-level object/template operations for large edits. Use raw voxel operations only for small detail edits. Every target edit must include `expectedTargetVersion`. Every operation should include a human-readable `reason`.
+Use high-level object/template operations for large edits. Use raw voxel operations only for small detail edits. Every target edit must include `expectedTargetVersion`. Every operation should include a human-readable `reason`. Every operation must also specify what owns the operation through `ownershipMode` and list every affected target in `touchedTargets`.
+
+AI patch ownership rules:
+
+- AI must specify what owns each operation.
+- AI may not modify a source asset unless `source_asset` ownership is explicitly allowed.
+- Cross-object edits should usually create a new object or scene layer.
+- Multi-target patches must list all touched targets.
+- Build Mode must not auto-apply stale or source-asset modifications without validation.
+- Plan Mode should preview source-asset or multi-target changes with clear warnings.
 
 Create object from template:
 
@@ -444,6 +590,8 @@ Create object from template:
 {
   "operationId": "op_001",
   "type": "create_object",
+  "ownershipMode": "new_object",
+  "touchedTargets": ["tree_1"],
   "templateId": "tpl_tree_oak_small",
   "newObjectId": "tree_1",
   "name": "Small Oak Tree",
@@ -458,6 +606,8 @@ Recolor selected component:
 {
   "operationId": "op_002",
   "type": "recolor_component",
+  "ownershipMode": "object_component",
+  "touchedTargets": ["house_1", "house_1_roof"],
   "objectId": "house_1",
   "componentId": "house_1_roof",
   "expectedTargetVersion": 3,
@@ -473,6 +623,8 @@ Add two glowing window voxels:
 {
   "operationId": "op_003",
   "type": "add_voxels",
+  "ownershipMode": "object_component",
+  "touchedTargets": ["house_1", "house_1_windows"],
   "objectId": "house_1",
   "componentId": "house_1_windows",
   "expectedTargetVersion": 2,
@@ -490,12 +642,80 @@ Replace roof with a Japanese roof template:
 {
   "operationId": "op_004",
   "type": "replace_component_with_template",
+  "ownershipMode": "object_component",
+  "touchedTargets": ["house_1", "house_1_roof"],
   "objectId": "house_1",
   "componentId": "house_1_roof",
   "expectedTargetVersion": 3,
   "templateId": "tpl_roof_japanese_curved",
   "materialOverrides": { "primary_roof": "mat_roof_dark" },
   "reason": "Replaces the selected gable roof with a Japanese-inspired curved roof form."
+}
+```
+
+Add voxels to a specific scene instance as an override:
+
+```json
+{
+  "operationId": "op_005",
+  "type": "add_instance_voxels",
+  "ownershipMode": "object_instance",
+  "touchedTargets": ["tree_instance_1"],
+  "instanceId": "tree_instance_1",
+  "expectedTargetVersion": 2,
+  "voxels": [
+    { "voxelId": "v_tree_tip_1", "position": [8, 7, 12], "materialId": "mat_leaf_oak" }
+  ],
+  "reason": "Adds detail only to this placed tree instance; the source tree asset remains unchanged."
+}
+```
+
+Add voxels to the active scene layer:
+
+```json
+{
+  "operationId": "op_006",
+  "type": "add_scene_layer_voxels",
+  "ownershipMode": "scene_layer",
+  "touchedTargets": ["layer_detail_1"],
+  "layerId": "layer_detail_1",
+  "expectedTargetVersion": 5,
+  "voxels": [
+    { "voxelId": "v_loose_flower_1", "position": [10, 1, 13], "materialId": "mat_flower_yellow" }
+  ],
+  "reason": "Adds loose detail near the tree without editing the tree instance or source asset."
+}
+```
+
+Modify a reusable source asset with explicit confirmation:
+
+```json
+{
+  "operationId": "op_007",
+  "type": "modify_source_asset",
+  "ownershipMode": "source_asset",
+  "touchedTargets": ["asset_oak_tree"],
+  "sourceAssetId": "asset_oak_tree",
+  "expectedTargetVersion": 3,
+  "operations": [],
+  "requiresExplicitConfirmation": true,
+  "reason": "Updates the reusable Oak Tree source asset after explicit source-edit intent."
+}
+```
+
+Create a new object for cross-object details:
+
+```json
+{
+  "operationId": "op_008",
+  "type": "create_object",
+  "ownershipMode": "new_object",
+  "touchedTargets": ["vines_1"],
+  "templateId": "tpl_detail_vines",
+  "newObjectId": "vines_1",
+  "name": "Tree to House Vines",
+  "transform": { "position": [12, 1, 14], "rotation": [0, 0, 0], "scale": [1, 1, 1] },
+  "reason": "Creates a separate cross-object detail instead of silently merging voxels into the tree or house."
 }
 ```
 
@@ -534,6 +754,8 @@ The model must return only valid JSON, no markdown.
     {
       "operationId": "op_001",
       "type": "replace_component_with_template",
+      "ownershipMode": "object_component",
+      "touchedTargets": ["house_1", "house_1_roof"],
       "objectId": "house_1",
       "componentId": "house_1_roof",
       "expectedTargetVersion": 3,
@@ -544,6 +766,8 @@ The model must return only valid JSON, no markdown.
     {
       "operationId": "op_002",
       "type": "recolor_component",
+      "ownershipMode": "object_component",
+      "touchedTargets": ["house_1", "house_1_roof"],
       "objectId": "house_1",
       "componentId": "house_1_roof",
       "expectedTargetVersion": 3,
@@ -575,6 +799,7 @@ Build Mode:
 - App validates it.
 - If safe and current, app applies it immediately.
 - Edit is still recorded in history and undoable.
+- Stale patches, source-asset modifications, and multi-target patches must not auto-apply without validation and any required confirmation.
 
 Even in Build Mode, AI must not bypass validation.
 
@@ -587,6 +812,10 @@ Validation checks:
 - Target objects/components exist.
 - `expectedTargetVersion` matches.
 - Operation stays inside scope.
+- Operation has a valid `ownershipMode`.
+- Operation ownership matches the active selection, active scene layer, or explicitly allowed source-edit mode.
+- Operations list every touched target for multi-target validation.
+- Source asset operations require explicit user intent and confirmation.
 - Coordinates are inside world bounds.
 - Material IDs exist.
 - Template IDs exist.
@@ -714,6 +943,10 @@ Rules:
 - Do not include markdown.
 - Use only allowed operations.
 - Do not edit outside the provided scope.
+- Specify ownership for every operation.
+- Do not modify source assets unless source-asset ownership is explicitly allowed.
+- For cross-object details, prefer creating a new object or scene layer instead of merging voxels into existing objects.
+- List all touched targets in multi-target patches.
 - Prefer template/component operations over raw voxel operations.
 - Preserve existing user work unless explicitly asked to replace it.
 - Include expectedTargetVersion for target edits.

@@ -55,3 +55,16 @@ First implementation target:
 - Structured sample scene
 - OpenInfer streaming text route
 - AI panel connected to streaming route
+
+## Parallel Worktree Rule
+
+When multiple agents are used:
+
+- Use `~/projects/voxforge` for launcher/UI work.
+- Use `~/projects/voxforge-engine` for engine/core work.
+- Do not run two coding agents in the same worktree.
+- Do not edit outside assigned file boundaries.
+- Commit stable work before merging branches.
+- Run lint and dev checks before handoff.
+
+Read `docs/parallel-agent-workflow.md` before starting parallel work.

@@ -24,7 +24,7 @@ export function VoxelRenderer({ scene }: VoxelRendererProps) {
                   castShadow
                   receiveShadow
                 >
-                  <boxGeometry args={[0.96, 0.96, 0.96]} />
+                  <boxGeometry args={[1, 1, 1]} />
                   <meshStandardMaterial color={getMaterialColor(scene, voxel.materialId)} roughness={0.72} />
                 </mesh>
               ))}

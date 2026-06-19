@@ -79,6 +79,10 @@ export function EditorShell({ project }: EditorShellProps) {
   const [activeMaterialId, setActiveMaterialId] = useState(
     sampleScene.palette[0]?.materialId ?? ""
   );
+  const [hiddenObjectIds, setHiddenObjectIds] = useState<string[]>([]);
+  const [showGrid, setShowGrid] = useState(true);
+  const [showBounds, setShowBounds] = useState(false);
+  const [displayMode, setDisplayMode] = useState<"lit" | "solid">("lit");
   const [latestStatusMessage, setLatestStatusMessage] = useState(
     "Manual workspace ready."
   );
@@ -98,6 +102,9 @@ export function EditorShell({ project }: EditorShellProps) {
   const selectionLabel = selectedComponent
     ? `${selectedObject?.name ?? "Object"} / ${selectedComponent.name}`
     : selectedObject?.name ?? "No selection";
+  const selectedObjectHidden = selectedObject
+    ? hiddenObjectIds.includes(selectedObject.objectId)
+    : false;
 
   function selectTool(tool: ToolItem) {
     if (tool.command) {
@@ -134,6 +141,50 @@ export function EditorShell({ project }: EditorShellProps) {
     setLatestStatusMessage(
       component ? `${component.name} component selected.` : "Component selection cleared."
     );
+  }
+
+  function toggleObjectVisibility(objectId: string) {
+    const object = sampleScene.objects.find(
+      (currentObject) => currentObject.objectId === objectId
+    );
+
+    setHiddenObjectIds((currentHiddenObjectIds) => {
+      const hidden = currentHiddenObjectIds.includes(objectId);
+      const nextHiddenObjectIds = hidden
+        ? currentHiddenObjectIds.filter((currentObjectId) => currentObjectId !== objectId)
+        : [...currentHiddenObjectIds, objectId];
+
+      setLatestStatusMessage(
+        `${object?.name ?? "Object"} ${hidden ? "shown" : "hidden"} in viewport.`
+      );
+      return nextHiddenObjectIds;
+    });
+  }
+
+  function toggleGrid() {
+    setShowGrid((currentShowGrid) => {
+      const nextShowGrid = !currentShowGrid;
+      setLatestStatusMessage(`Grid ${nextShowGrid ? "shown" : "hidden"}.`);
+      return nextShowGrid;
+    });
+  }
+
+  function toggleBounds() {
+    setShowBounds((currentShowBounds) => {
+      const nextShowBounds = !currentShowBounds;
+      setLatestStatusMessage(`Bounds ${nextShowBounds ? "shown" : "hidden"}.`);
+      return nextShowBounds;
+    });
+  }
+
+  function toggleDisplayMode() {
+    setDisplayMode((currentDisplayMode) => {
+      const nextDisplayMode = currentDisplayMode === "lit" ? "solid" : "lit";
+      setLatestStatusMessage(
+        `${nextDisplayMode === "lit" ? "Lit" : "Solid"} viewport display selected.`
+      );
+      return nextDisplayMode;
+    });
   }
 
   return (
@@ -322,24 +373,54 @@ export function EditorShell({ project }: EditorShellProps) {
               </span>
             </div>
             <div className="flex items-center gap-1">
-              {["Lit", "Grid", "Bounds"].map((item) => (
-                <button
-                  className={`border border-white/10 px-2 py-1 transition ${
-                    item === "Lit"
-                      ? "bg-zinc-100 text-zinc-950"
-                      : "bg-zinc-900 text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
-                  }`}
-                  key={item}
-                  type="button"
-                >
-                  {item}
-                </button>
-              ))}
+              <button
+                className={`border border-white/10 px-2 py-1 transition ${
+                  displayMode === "lit"
+                    ? "bg-zinc-100 text-zinc-950"
+                    : "bg-zinc-900 text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
+                }`}
+                onClick={toggleDisplayMode}
+                type="button"
+              >
+                {displayMode === "lit" ? "Lit" : "Solid"}
+              </button>
+              <button
+                className={`border border-white/10 px-2 py-1 transition ${
+                  showGrid
+                    ? "bg-zinc-100 text-zinc-950"
+                    : "bg-zinc-900 text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
+                }`}
+                onClick={toggleGrid}
+                type="button"
+              >
+                Grid
+              </button>
+              <button
+                className={`border border-white/10 px-2 py-1 transition ${
+                  showBounds
+                    ? "bg-zinc-100 text-zinc-950"
+                    : "bg-zinc-900 text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
+                }`}
+                onClick={toggleBounds}
+                type="button"
+              >
+                Bounds
+              </button>
             </div>
           </div>
           <div className="relative min-h-0 flex-1 bg-[#090c11]">
             <div className="absolute inset-0 h-full min-h-0 w-full">
-              <VoxelCanvas scene={sampleScene} />
+              <VoxelCanvas
+                displayMode={displayMode}
+                hiddenObjectIds={hiddenObjectIds}
+                onComponentPointerDown={selectComponent}
+                onObjectPointerDown={selectObject}
+                scene={sampleScene}
+                selectedComponentId={selectedComponent?.componentId}
+                selectedObjectId={selectedObject?.objectId}
+                showBounds={showBounds}
+                showGrid={showGrid}
+              />
             </div>
           </div>
         </section>
@@ -368,23 +449,39 @@ export function EditorShell({ project }: EditorShellProps) {
                     {objectCount}
                   </span>
                 </button>
-                {sampleScene.objects.map((object) => (
+                {sampleScene.objects.map((object) => {
+                  const hidden = hiddenObjectIds.includes(object.objectId);
+
+                  return (
                   <div key={object.objectId}>
-                    <button
-                      className={`grid w-full grid-cols-[16px_1fr_auto] items-center gap-2 border-x border-b border-white/10 px-2 py-1.5 text-left transition ${
+                    <div
+                      className={`grid grid-cols-[16px_1fr_auto_28px] items-center gap-2 border-x border-b border-white/10 px-2 py-1.5 transition ${
                         object.objectId === selectedObject?.objectId
                           ? "bg-white/10 text-zinc-100"
                           : "bg-zinc-950/60 text-zinc-400 hover:bg-white/5"
-                      }`}
-                      onClick={() => selectObject(object.objectId)}
-                      type="button"
+                      } ${hidden ? "opacity-45" : "opacity-100"}`}
                     >
-                      <span className="text-zinc-600">▾</span>
-                      <span className="truncate">{object.name}</span>
-                      <span className="font-mono text-[10px] text-zinc-500">
-                        {object.components.length}
-                      </span>
-                    </button>
+                      <button
+                        className="contents text-left"
+                        onClick={() => selectObject(object.objectId)}
+                        type="button"
+                      >
+                        <span className="text-zinc-600">▾</span>
+                        <span className="truncate">{object.name}</span>
+                        <span className="font-mono text-[10px] text-zinc-500">
+                          {object.components.length}
+                        </span>
+                      </button>
+                      <button
+                        aria-label={`${hidden ? "Show" : "Hide"} ${object.name}`}
+                        className="border border-white/10 px-1 py-0.5 text-[10px] text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200"
+                        onClick={() => toggleObjectVisibility(object.objectId)}
+                        title={`${hidden ? "Show" : "Hide"} object`}
+                        type="button"
+                      >
+                        {hidden ? "--" : "on"}
+                      </button>
+                    </div>
                     {object.components.slice(0, 4).map((component) => (
                       <button
                         className={`grid w-full grid-cols-[24px_1fr_auto] items-center gap-2 border-x border-b border-white/10 px-2 py-1.5 text-left transition ${
@@ -393,7 +490,7 @@ export function EditorShell({ project }: EditorShellProps) {
                             : object.objectId === selectedObject?.objectId
                               ? "bg-white/10 text-zinc-300 hover:bg-white/15"
                               : "bg-zinc-950/35 text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
-                        }`}
+                        } ${hidden ? "opacity-45" : "opacity-100"}`}
                         key={component.componentId}
                         onClick={() =>
                           selectComponent(object.objectId, component.componentId)
@@ -408,7 +505,8 @@ export function EditorShell({ project }: EditorShellProps) {
                       </button>
                     ))}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </section>
 
@@ -433,6 +531,10 @@ export function EditorShell({ project }: EditorShellProps) {
                 <InspectorRow
                   label="Position"
                   value={formatVec3(selectedObject?.transform.position)}
+                />
+                <InspectorRow
+                  label="Visibility"
+                  value={selectedObject ? (selectedObjectHidden ? "Hidden" : "Visible") : "n/a"}
                 />
                 <InspectorRow
                   label="Material"
@@ -518,6 +620,9 @@ export function EditorShell({ project }: EditorShellProps) {
         </span>
         <span className="hidden text-zinc-600 md:inline">Rev {sampleScene.revision}</span>
         <span className="hidden text-zinc-600 xl:inline">Workspace folder</span>
+        <span className="hidden text-zinc-600 xl:inline">
+          View: {displayMode} / grid {showGrid ? "on" : "off"} / bounds {showBounds ? "on" : "off"}
+        </span>
         <span className="hidden truncate text-zinc-600 lg:inline">
           Selection:{" "}
           <strong className="font-semibold text-zinc-300">{selectionLabel}</strong>

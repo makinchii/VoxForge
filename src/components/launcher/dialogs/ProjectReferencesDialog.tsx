@@ -105,7 +105,7 @@ export function ProjectReferencesDialog({
     <AppDialog
       footer={
         <button
-          className="rounded-lg bg-zinc-100 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-white"
+          className="bg-zinc-100 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-white"
           onClick={onClose}
           type="button"
         >
@@ -124,23 +124,23 @@ export function ProjectReferencesDialog({
             References are stored in this browser with the project workspace.
           </p>
         </div>
-        <label className="cursor-pointer rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/5">
+        <label className="cursor-pointer border border-white/10 bg-zinc-950 px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/5">
           Add References
           <input className="sr-only" multiple onChange={handleFilesSelected} type="file" />
         </label>
       </div>
       <div className="mt-4 space-y-2">
         {project.references.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-white/10 bg-zinc-950/45 p-4 text-sm text-zinc-500">
+          <div className="border border-dashed border-white/10 bg-zinc-950/45 p-4 text-sm text-zinc-500">
             No references added yet.
           </div>
         ) : (
           project.references.map((reference) => (
             <div
-              className="flex gap-3 rounded-xl border border-white/10 bg-zinc-950/55 p-3"
+              className="flex gap-3 border border-white/10 bg-zinc-950/55 p-3"
               key={reference.referenceId}
             >
-              <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-zinc-900 text-[10px] uppercase text-zinc-500">
+              <div className="flex size-16 shrink-0 items-center justify-center overflow-hidden border border-white/10 bg-zinc-900 text-[10px] uppercase text-zinc-500">
                 {reference.kind === "image" && reference.dataUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
@@ -164,7 +164,7 @@ export function ProjectReferencesDialog({
                 ) : null}
               </div>
               <button
-                className="self-start rounded-md border border-white/10 px-2 py-1 text-xs text-zinc-400 hover:bg-white/5"
+                className="self-start border border-white/10 px-2 py-1 text-xs text-zinc-400 hover:bg-white/5"
                 onClick={() => onDeleteReference(reference.referenceId)}
                 type="button"
               >

@@ -21,14 +21,14 @@ export function ConfirmDeleteProjectDialog({
       footer={
         <>
           <button
-            className="rounded-lg border border-white/10 px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/5"
+            className="border border-white/10 px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/5"
             onClick={onClose}
             type="button"
           >
             Cancel
           </button>
           <button
-            className="rounded-lg bg-red-400 px-3 py-2 text-xs font-semibold text-red-950 hover:bg-red-300 disabled:cursor-not-allowed disabled:opacity-50"
+            className="bg-red-400 px-3 py-2 text-xs font-semibold text-red-950 hover:bg-red-300 disabled:cursor-not-allowed disabled:opacity-50"
             disabled={!canDelete}
             onClick={onConfirm}
             type="button"
@@ -47,7 +47,7 @@ export function ConfirmDeleteProjectDialog({
         This removes the workspace from the launcher on this browser.
       </p>
       {!canDelete ? (
-        <p className="mt-3 rounded-lg border border-amber-400/20 bg-amber-400/10 p-3 text-xs text-amber-200">
+        <p className="mt-3 border border-amber-400/20 bg-amber-400/10 p-3 text-xs text-amber-200">
           Keep at least one workspace in the launcher.
         </p>
       ) : null}

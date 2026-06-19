@@ -55,14 +55,14 @@ export function NewProjectDialog({
       footer={
         <>
           <button
-            className="rounded-lg border border-white/10 px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/5"
+            className="border border-white/10 px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/5"
             onClick={onClose}
             type="button"
           >
             Cancel
           </button>
           <button
-            className="rounded-lg bg-zinc-100 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-white"
+            className="bg-zinc-100 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-white"
             onClick={handleCreate}
             type="button"
           >
@@ -78,7 +78,7 @@ export function NewProjectDialog({
         <label className="block">
           <span className="text-xs font-semibold text-zinc-300">Project name</span>
           <input
-            className="mt-1 w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-zinc-400"
+            className="mt-1 w-full border border-white/10 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-zinc-400"
             onChange={(event) => setProjectName(event.target.value)}
             value={projectName}
           />
@@ -86,7 +86,7 @@ export function NewProjectDialog({
         <label className="block">
           <span className="text-xs font-semibold text-zinc-300">Folder name</span>
           <input
-            className="mt-1 w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-zinc-400"
+            className="mt-1 w-full border border-white/10 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-zinc-400"
             onChange={(event) => {
               setCustomFolderName(event.target.value);
             }}
@@ -98,7 +98,7 @@ export function NewProjectDialog({
           <div className="mt-2 grid grid-cols-3 gap-2">
             {gridPresets.map((preset) => (
               <button
-                className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
+                className={`border px-3 py-2 text-xs font-semibold ${
                   gridSize.join("x") === preset.join("x")
                     ? "border-zinc-100 bg-zinc-100 text-zinc-950"
                     : "border-white/10 bg-zinc-950 text-zinc-400 hover:bg-white/5"
@@ -117,7 +117,7 @@ export function NewProjectDialog({
             Initial instructions
           </span>
           <textarea
-            className="mt-1 min-h-28 w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-zinc-400"
+            className="mt-1 min-h-28 w-full border border-white/10 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-zinc-400"
             onChange={(event) => setInstructions(event.target.value)}
             placeholder="Creative direction, constraints, and reference usage."
             value={instructions}

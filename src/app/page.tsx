@@ -1,15 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { EditorShell } from "@/components/editor-shell/EditorShell";
 import { ConfirmDeleteProjectDialog } from "@/components/launcher/dialogs/ConfirmDeleteProjectDialog";
-import { LauncherStatusBar } from "@/components/launcher/LauncherStatusBar";
 import { LauncherTopBar } from "@/components/launcher/LauncherTopBar";
 import { ProjectActionList } from "@/components/launcher/ProjectActionList";
 import { RecentProjectGrid } from "@/components/launcher/RecentProjectGrid";
 import { SelectedProjectPanel } from "@/components/launcher/SelectedProjectPanel";
 import { NewProjectDialog } from "@/components/launcher/dialogs/NewProjectDialog";
 import { PlaceholderActionDialog } from "@/components/launcher/dialogs/PlaceholderActionDialog";
-import { ProjectDetailsDialog } from "@/components/launcher/dialogs/ProjectDetailsDialog";
 import { ProjectInstructionsDialog } from "@/components/launcher/dialogs/ProjectInstructionsDialog";
 import { ProjectReferencesDialog } from "@/components/launcher/dialogs/ProjectReferencesDialog";
 import { createBlankProjectMetadata } from "@/core/project/createBlankProject";
@@ -27,7 +26,6 @@ type PlaceholderDialog = {
 
 type ActiveDialog =
   | "newProject"
-  | "projectDetails"
   | "instructions"
   | "references"
   | "deleteProject"
@@ -64,6 +62,19 @@ function readStoredSelectedProjectId(projects: VoxForgeProjectMetadata[]) {
     : fallbackProjectId;
 }
 
+function isTypingTarget(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+
+  return (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    target.isContentEditable
+  );
+}
+
 export default function Home() {
   const [projects, setProjects] = useState<VoxForgeProjectMetadata[]>(() =>
     readStoredProjects()
@@ -75,7 +86,8 @@ export default function Home() {
     projects.find((project) => project.projectId === selectedProjectId) ??
     projects[0] ??
     recentProjects[0];
-  const [statusMessage, setStatusMessage] = useState("Workspace selected.");
+  const [appMode, setAppMode] = useState<"launcher" | "editor">("launcher");
+  const [, setStatusMessage] = useState("Workspace selected.");
   const [activeDialog, setActiveDialog] = useState<ActiveDialog>(null);
   const [placeholderDialog, setPlaceholderDialog] =
     useState<PlaceholderDialog>(null);
@@ -87,6 +99,49 @@ export default function Home() {
   useEffect(() => {
     window.localStorage.setItem(selectedProjectStorageKey, selectedProjectId);
   }, [selectedProjectId]);
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (
+        appMode !== "launcher" ||
+        activeDialog !== null ||
+        placeholderDialog !== null ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        isTypingTarget(event.target)
+      ) {
+        return;
+      }
+
+      const key = event.key.toLowerCase();
+
+      if (key === "n") {
+        setActiveDialog("newProject");
+        setStatusMessage("Create a workspace folder.");
+        return;
+      }
+
+      if (key === "o") {
+        openPlaceholderDialog(
+          "Open Local Project Folder",
+          "Choose a workspace folder from a trusted project location."
+        );
+        return;
+      }
+
+      if (key === "c") {
+        openPlaceholderDialog(
+          "Open Cloud Project",
+          "Connect to a synced workspace catalog."
+        );
+      }
+    }
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [activeDialog, appMode, placeholderDialog]);
 
   function openPlaceholderDialog(title: string, message: string) {
     setPlaceholderDialog({ title, message });
@@ -128,7 +183,7 @@ export default function Home() {
   }
 
   function handleLauncherAction(
-    actionId: "blank" | "harbor" | "local" | "reference" | "cloud"
+    actionId: "blank" | "local" | "cloud"
   ) {
     if (actionId === "blank") {
       setActiveDialog("newProject");
@@ -136,25 +191,10 @@ export default function Home() {
       return;
     }
 
-    if (actionId === "harbor") {
-      const harborProject = projects[0] ?? recentProjects[0];
-      setSelectedProjectId(harborProject.projectId);
-      setStatusMessage(`${harborProject.folderName} selected.`);
-      return;
-    }
-
     if (actionId === "local") {
       openPlaceholderDialog(
         "Open Local Project Folder",
         "Choose a workspace folder from a trusted project location."
-      );
-      return;
-    }
-
-    if (actionId === "reference") {
-      openPlaceholderDialog(
-        "Import Reference Image",
-        "Add image references from Manage References in the selected workspace."
       );
       return;
     }
@@ -186,7 +226,7 @@ export default function Home() {
     };
 
     if (action === "open") {
-      setActiveDialog("projectDetails");
+      setAppMode("editor");
       setStatusMessage(messages[action]);
       return;
     }
@@ -254,6 +294,10 @@ export default function Home() {
     setStatusMessage("Reference removed from workspace.");
   }
 
+  if (appMode === "editor") {
+    return <EditorShell project={selectedProject} />;
+  }
+
   return (
     <div className="flex min-h-screen flex-col overflow-hidden bg-zinc-950 font-sans text-zinc-100">
       <LauncherTopBar
@@ -270,7 +314,7 @@ export default function Home() {
           )
         }
       />
-      <main className="relative flex min-h-0 flex-1 gap-4 overflow-hidden bg-[radial-gradient(circle_at_top_left,rgba(113,113,122,0.22),transparent_36%),linear-gradient(rgba(255,255,255,0.035)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.035)_1px,transparent_1px)] bg-[size:auto,32px_32px,32px_32px] p-3">
+      <main className="relative flex min-h-0 flex-1 gap-4 overflow-hidden bg-zinc-950 p-3">
         <ProjectActionList onAction={handleLauncherAction} />
         <RecentProjectGrid
           onSelectProject={selectProject}
@@ -282,23 +326,10 @@ export default function Home() {
           project={selectedProject}
         />
       </main>
-      <LauncherStatusBar
-        selectedProject={selectedProject}
-        statusMessage={statusMessage}
-      />
       <NewProjectDialog
         onClose={() => setActiveDialog(null)}
         onCreate={handleCreateProject}
         open={activeDialog === "newProject"}
-      />
-      <ProjectDetailsDialog
-        onClose={() => setActiveDialog(null)}
-        onOpenWorkspace={() => {
-          setStatusMessage("Workspace opening is queued.");
-          setActiveDialog(null);
-        }}
-        open={activeDialog === "projectDetails"}
-        project={selectedProject}
       />
       <ProjectInstructionsDialog
         key={`${selectedProject.projectId}-${selectedProject.instructions}`}

@@ -13,7 +13,7 @@ export function RecentProjectGrid({
   onSelectProject,
 }: RecentProjectGridProps) {
   return (
-    <section className="min-w-[28rem] flex-1 overflow-hidden rounded-2xl border border-white/10 bg-zinc-950/35 p-4">
+    <section className="min-w-[28rem] flex-1 overflow-hidden border border-white/10 bg-zinc-950/35 p-4">
       <div className="max-w-3xl">
         <p className="text-[11px] font-semibold uppercase tracking-[0.24em] text-zinc-500">
           Recent Projects

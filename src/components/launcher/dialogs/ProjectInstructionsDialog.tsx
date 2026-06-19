@@ -24,14 +24,14 @@ export function ProjectInstructionsDialog({
       footer={
         <>
           <button
-            className="rounded-lg border border-white/10 px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/5"
+            className="border border-white/10 px-3 py-2 text-xs font-semibold text-zinc-300 hover:bg-white/5"
             onClick={onClose}
             type="button"
           >
             Cancel
           </button>
           <button
-            className="rounded-lg bg-zinc-100 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-white"
+            className="bg-zinc-100 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-white"
             onClick={() => onSave(instructions)}
             type="button"
           >
@@ -48,7 +48,7 @@ export function ProjectInstructionsDialog({
         These instructions will be included in future AI scene context.
       </p>
       <textarea
-        className="mt-4 min-h-52 w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-zinc-400"
+        className="mt-4 min-h-52 w-full border border-white/10 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-zinc-400"
         onChange={(event) => setInstructions(event.target.value)}
         placeholder="Describe creative direction, constraints, and reference usage."
         value={instructions}

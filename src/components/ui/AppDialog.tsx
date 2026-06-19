@@ -46,7 +46,7 @@ export function AppDialog({
       role="dialog"
     >
       <section
-        className={`w-full overflow-hidden rounded-2xl border border-white/10 bg-zinc-900 text-zinc-100 shadow-2xl shadow-black/50 ${maxWidthClassName}`}
+        className={`w-full overflow-hidden border border-white/10 bg-zinc-900 text-zinc-100 shadow-2xl shadow-black/50 ${maxWidthClassName}`}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="flex items-center justify-between border-b border-white/10 bg-zinc-950/70 px-4 py-3">
@@ -55,7 +55,7 @@ export function AppDialog({
           </h2>
           <button
             aria-label="Close dialog"
-            className="flex size-7 items-center justify-center rounded-md border border-white/10 text-zinc-500 hover:bg-white/5 hover:text-zinc-100"
+            className="flex size-7 items-center justify-center border border-white/10 text-zinc-500 hover:bg-white/5 hover:text-zinc-100"
             onClick={onClose}
             type="button"
           >
@@ -68,7 +68,7 @@ export function AppDialog({
         <footer className="flex items-center justify-end gap-2 border-t border-white/10 bg-zinc-950/45 px-4 py-3">
           {footer ?? (
             <button
-              className="rounded-lg border border-white/10 bg-zinc-100 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-white"
+              className="border border-white/10 bg-zinc-100 px-3 py-2 text-xs font-semibold text-zinc-950 hover:bg-white"
               onClick={onClose}
               type="button"
             >

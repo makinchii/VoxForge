@@ -41,15 +41,13 @@ const shapeSets: Record<ThumbnailKind, string[]> = {
 export function ProjectThumbnail({ kind, large = false }: ProjectThumbnailProps) {
   return (
     <div
-      className={`relative overflow-hidden rounded-xl border border-white/10 bg-zinc-950 shadow-inner ${
+      className={`relative overflow-hidden border border-white/10 bg-zinc-950 ${
         large ? "aspect-video w-full" : "aspect-square w-full"
       }`}
     >
-      <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.05)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.05)_1px,transparent_1px)] bg-[size:16px_16px]" />
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_45%_22%,rgba(255,255,255,0.16),transparent_28%),linear-gradient(145deg,rgba(39,39,42,0.2),rgba(3,7,18,0.9))]" />
       {shapeSets[kind].map((shape, index) => (
         <div
-          className={`absolute rounded-[2px] shadow-[0_8px_22px_rgba(0,0,0,0.28)] ${shape}`}
+          className={`absolute ${shape}`}
           key={`${kind}-${index}`}
         />
       ))}

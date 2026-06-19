@@ -20,7 +20,7 @@ export function VoxelCanvas({ scene = sampleScene }: VoxelCanvasProps) {
         <color attach="background" args={["#090c11"]} />
         <ambientLight intensity={0.65} />
         <directionalLight position={[18, 28, 16]} intensity={1.45} castShadow />
-        <GridFloor />
+        <GridFloor worldSize={scene.world.size} />
         <VoxelRenderer scene={scene} />
         <CameraRig scene={scene} />
       </Canvas>

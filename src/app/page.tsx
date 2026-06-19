@@ -41,12 +41,23 @@ function readStoredProjects() {
 
   try {
     const storedProjects = window.localStorage.getItem(projectsStorageKey);
-    return storedProjects
+    const parsedProjects = storedProjects
       ? (JSON.parse(storedProjects) as VoxForgeProjectMetadata[])
-      : recentProjects;
+      : [];
+
+    return mergeBuiltInProjects(parsedProjects);
   } catch {
     return recentProjects;
   }
+}
+
+function mergeBuiltInProjects(storedProjects: VoxForgeProjectMetadata[]) {
+  const storedProjectIds = new Set(storedProjects.map((project) => project.projectId));
+  const missingBuiltInProjects = recentProjects.filter(
+    (project) => !storedProjectIds.has(project.projectId)
+  );
+
+  return [...missingBuiltInProjects, ...storedProjects];
 }
 
 function readStoredSelectedProjectId(projects: VoxForgeProjectMetadata[]) {

@@ -57,12 +57,36 @@ const toolGroups: ToolItem[][] = [
 
 const toolbarItems = toolGroups.flat();
 
-const assetItems = [
-  { label: "House Shell", meta: "tpl_house_simple" },
-  { label: "Curved Roof", meta: "tpl_roof_japanese_curved" },
-  { label: "Small Oak", meta: "tpl_tree_oak_small" },
-  { label: "Pond", meta: "tpl_pond_small" },
+const extraPaletteColors = [
+  "#f8fafc",
+  "#cbd5e1",
+  "#64748b",
+  "#1e293b",
+  "#fca5a5",
+  "#ef4444",
+  "#991b1b",
+  "#fed7aa",
+  "#f97316",
+  "#9a3412",
+  "#fde68a",
+  "#eab308",
+  "#854d0e",
+  "#bbf7d0",
+  "#22c55e",
+  "#166534",
+  "#bae6fd",
+  "#0ea5e9",
+  "#075985",
+  "#c4b5fd",
+  "#8b5cf6",
+  "#4c1d95",
+  "#f9a8d4",
+  "#db2777",
 ];
+
+const emptyPaletteSlots = Array.from({ length: 160 }, (_, index) => `empty-${index}`);
+
+type RightPanelId = "scene" | "inspector" | "ai";
 
 export function EditorShell({ project }: EditorShellProps) {
   const objectCount = getSceneObjectCount(sampleScene);
@@ -83,11 +107,20 @@ export function EditorShell({ project }: EditorShellProps) {
   const [showGrid, setShowGrid] = useState(true);
   const [showBounds, setShowBounds] = useState(false);
   const [displayMode, setDisplayMode] = useState<"lit" | "solid">("lit");
-  const [latestStatusMessage, setLatestStatusMessage] = useState(
-    "Manual workspace ready."
-  );
-  const activeTool =
-    toolbarItems.find((tool) => tool.id === activeToolId) ?? toolbarItems[2];
+  const [collapsedPanels, setCollapsedPanels] = useState<RightPanelId[]>([]);
+  const [, setLatestStatusMessage] = useState("Manual workspace ready.");
+  const paletteItems = [
+    ...sampleScene.palette.map((material) => ({
+      color: material.color,
+      id: material.materialId,
+      name: material.name,
+    })),
+    ...extraPaletteColors.map((color, index) => ({
+      color,
+      id: `custom_${index}`,
+      name: `Color ${index + 1}`,
+    })),
+  ];
   const selectedObject =
     sampleScene.objects.find((object) => object.objectId === selectedObjectId) ??
     null;
@@ -96,15 +129,14 @@ export function EditorShell({ project }: EditorShellProps) {
       (component) => component.componentId === selectedComponentId
     ) ?? null;
   const activeMaterial =
-    sampleScene.palette.find(
-      (material) => material.materialId === activeMaterialId
-    ) ?? sampleScene.palette[0];
-  const selectionLabel = selectedComponent
-    ? `${selectedObject?.name ?? "Object"} / ${selectedComponent.name}`
-    : selectedObject?.name ?? "No selection";
+    paletteItems.find((material) => material.id === activeMaterialId) ??
+    paletteItems[0];
   const selectedObjectHidden = selectedObject
     ? hiddenObjectIds.includes(selectedObject.objectId)
     : false;
+  const scenePanelCollapsed = collapsedPanels.includes("scene");
+  const inspectorPanelCollapsed = collapsedPanels.includes("inspector");
+  const aiPanelCollapsed = collapsedPanels.includes("ai");
 
   function selectTool(tool: ToolItem) {
     if (tool.command) {
@@ -187,6 +219,14 @@ export function EditorShell({ project }: EditorShellProps) {
     });
   }
 
+  function togglePanel(panelId: RightPanelId) {
+    setCollapsedPanels((currentPanels) =>
+      currentPanels.includes(panelId)
+        ? currentPanels.filter((currentPanelId) => currentPanelId !== panelId)
+        : [...currentPanels, panelId]
+    );
+  }
+
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-zinc-950 font-sans text-zinc-100">
       <header className="flex h-11 shrink-0 items-center justify-between border-b border-black bg-zinc-900 px-3 text-[13px] shadow-[inset_0_1px_rgba(255,255,255,0.08)]">
@@ -250,7 +290,6 @@ export function EditorShell({ project }: EditorShellProps) {
       <main className="grid min-h-0 flex-1 grid-cols-[248px_minmax(0,1fr)_330px] gap-2 overflow-hidden bg-zinc-950 p-2 max-xl:grid-cols-[220px_minmax(0,1fr)_310px] max-lg:grid-cols-[220px_minmax(0,1fr)]">
         <aside className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden border border-white/10 bg-zinc-900/80 shadow-2xl shadow-black/25">
           <section className="border-b border-white/10 p-2">
-            <PanelSectionHeader compact meta="manual" title="Tools" />
             <div className="mt-2 grid grid-cols-5 gap-1.5 max-xl:grid-cols-4">
               {toolbarItems.map((tool) => {
                 const { Icon, command, id, label, shortcut } = tool;
@@ -278,49 +317,33 @@ export function EditorShell({ project }: EditorShellProps) {
             </div>
           </section>
 
-          <section className="min-h-0 overflow-auto p-2">
-            <PanelSectionHeader compact meta="local" title="Assets" />
-            <div className="mt-2 space-y-1.5">
-              {assetItems.map((asset, index) => (
-                <button
-                  className={`w-full border px-2.5 py-2 text-left transition ${
-                    index === 0
-                      ? "border-white/20 bg-white/10 text-zinc-100"
-                      : "border-white/10 bg-zinc-950/55 text-zinc-400 hover:border-white/25 hover:bg-white/5"
-                  }`}
-                  key={asset.meta}
-                  type="button"
-                >
-                  <span className="block truncate text-xs font-semibold">
-                    {asset.label}
-                  </span>
-                  <span className="mt-1 block truncate font-mono text-[10px] text-zinc-600">
-                    {asset.meta}
-                  </span>
-                </button>
-              ))}
-            </div>
-
-            <div className="mt-3 border border-white/10 bg-zinc-950/55 p-2.5 text-xs">
-              <div className="font-semibold uppercase tracking-[0.14em] text-zinc-500">
-                Palette
-              </div>
-              <div className="mt-2 grid grid-cols-6 gap-1.5">
-                {sampleScene.palette.slice(0, 12).map((material) => (
+          <section className="min-h-0 overflow-hidden p-2">
+            <div className="h-full overflow-hidden border border-white/10 bg-zinc-950/55 p-px text-xs">
+              <div className="grid grid-cols-5 gap-px overflow-hidden">
+                {paletteItems.map((material) => (
                   <button
                     aria-label={material.name}
-                    className={`h-5 border transition ${
-                      material.materialId === activeMaterial?.materialId
+                    className={`aspect-square w-full border transition ${
+                      material.id === activeMaterial?.id
                         ? "border-zinc-100 ring-1 ring-zinc-100"
                         : "border-white/10 hover:border-white/40"
                     }`}
-                    key={material.materialId}
+                    key={material.id}
                     onClick={() => {
-                      setActiveMaterialId(material.materialId);
+                      setActiveMaterialId(material.id);
                       setLatestStatusMessage(`${material.name} material selected.`);
                     }}
                     style={{ backgroundColor: material.color }}
                     title={material.name}
+                    type="button"
+                  />
+                ))}
+                {emptyPaletteSlots.map((slot) => (
+                  <button
+                    aria-label="Empty color slot"
+                    className="aspect-square w-full border border-white/10 bg-zinc-800/70 transition hover:border-white/30 hover:bg-zinc-700"
+                    key={slot}
+                    onClick={() => setLatestStatusMessage("Empty color slot reserved for custom palette colors.")}
                     type="button"
                   />
                 ))}
@@ -357,21 +380,7 @@ export function EditorShell({ project }: EditorShellProps) {
               Snap 1 voxel
             </div>
           </div>
-          <div className="flex h-9 shrink-0 items-center justify-between border-b border-white/10 bg-zinc-950 px-3 text-xs">
-            <div className="flex min-w-0 items-center gap-2 text-zinc-500">
-              <span className="font-semibold uppercase tracking-[0.12em] text-zinc-300">
-                {activeTool?.label ?? "Select"}
-              </span>
-              <span className="hidden truncate md:inline">Orbit View</span>
-              <span className="hidden text-zinc-700 md:inline">|</span>
-              <span className="hidden truncate md:inline">
-                {selectionLabel}
-              </span>
-              <span className="hidden text-zinc-700 xl:inline">|</span>
-              <span className="hidden truncate xl:inline">
-                {activeMaterial?.name ?? "No material"}
-              </span>
-            </div>
+          <div className="flex h-9 shrink-0 items-center justify-end border-b border-white/10 bg-zinc-950 px-3 text-xs">
             <div className="flex items-center gap-1">
               <button
                 className={`border border-white/10 px-2 py-1 transition ${
@@ -404,7 +413,7 @@ export function EditorShell({ project }: EditorShellProps) {
                 onClick={toggleBounds}
                 type="button"
               >
-                Bounds
+                Blocks
               </button>
             </div>
           </div>
@@ -425,10 +434,15 @@ export function EditorShell({ project }: EditorShellProps) {
           </div>
         </section>
 
-        <aside className="grid min-h-0 grid-rows-[minmax(0,0.98fr)_minmax(0,1.02fr)] gap-2 overflow-hidden border border-white/10 bg-zinc-900/80 p-2 shadow-2xl shadow-black/25 max-lg:hidden">
-          <div className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto] gap-2 overflow-hidden">
-            <section className="min-h-0 overflow-hidden border border-white/10 bg-zinc-950/45">
-              <PanelSectionHeader meta={`${objectCount} objects`} title="Scene" />
+        <aside className="flex min-h-0 flex-col gap-2 overflow-hidden border border-white/10 bg-zinc-900/80 p-2 shadow-2xl shadow-black/25 max-lg:hidden">
+            <section className={`${scenePanelCollapsed ? "shrink-0" : "min-h-0 flex-[1.25]"} overflow-hidden border border-white/10 bg-zinc-950/45`}>
+              <PanelSectionHeader
+                collapsed={scenePanelCollapsed}
+                meta={`${objectCount} objects`}
+                onToggle={() => togglePanel("scene")}
+                title="Scene"
+              />
+              {scenePanelCollapsed ? null : (
               <div className="h-full min-h-0 overflow-auto p-1 pb-10 text-xs">
                 <button
                   className={`grid w-full grid-cols-[16px_1fr_auto] items-center gap-2 border border-white/10 px-2 py-1.5 text-left font-medium transition ${
@@ -508,10 +522,17 @@ export function EditorShell({ project }: EditorShellProps) {
                   );
                 })}
               </div>
+              )}
             </section>
 
-            <section className="border border-white/10 bg-zinc-950/45">
-              <PanelSectionHeader meta="read-only" title="Inspector" />
+            <section className={`${inspectorPanelCollapsed ? "shrink-0" : "min-h-0 flex-[0.75]"} overflow-hidden border border-white/10 bg-zinc-950/45`}>
+              <PanelSectionHeader
+                collapsed={inspectorPanelCollapsed}
+                meta="read-only"
+                onToggle={() => togglePanel("inspector")}
+                title="Inspector"
+              />
+              {inspectorPanelCollapsed ? null : (
               <dl className="divide-y divide-white/10 text-xs">
                 <InspectorRow label="Object" value={selectedObject?.name ?? "No selection"} />
                 <InspectorRow label="Object ID" value={selectedObject?.objectId ?? "none"} />
@@ -540,54 +561,44 @@ export function EditorShell({ project }: EditorShellProps) {
                   label="Material"
                   value={
                     activeMaterial
-                      ? `${activeMaterial.name} / ${activeMaterial.materialId}`
+                      ? `${activeMaterial.name} / ${activeMaterial.id}`
                       : "No material"
                   }
                 />
               </dl>
+              )}
             </section>
-          </div>
 
-          <section className="flex min-h-0 flex-col overflow-hidden border border-white/10 bg-zinc-950/45">
-            <PanelSectionHeader meta="future-only" title="AI Proposal / Assist" />
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-3 text-xs">
-              <label className="block">
-                <span className="font-semibold uppercase tracking-[0.14em] text-zinc-500">
-                  Prompt
-                </span>
-                <textarea
-                  className="mt-1.5 min-h-20 w-full resize-none border border-white/10 bg-black/45 p-2.5 leading-5 text-zinc-500 outline-none placeholder:text-zinc-700"
-                  disabled
-                  placeholder="Future assist prompts appear here."
-                />
-              </label>
-
-              <div className="border border-white/10 bg-zinc-900/50 p-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="font-semibold uppercase tracking-[0.14em] text-zinc-400">
-                    Coming next: prompt-to-proposal preview
-                  </h3>
-                  <span className="font-mono text-[10px] text-zinc-600">
-                    no staged proposal
-                  </span>
+          <section className={`${aiPanelCollapsed ? "shrink-0" : "min-h-0 flex-1"} flex flex-col overflow-hidden border border-white/10 bg-zinc-950/45`}>
+            <PanelSectionHeader
+              collapsed={aiPanelCollapsed}
+              meta="future-only"
+              onToggle={() => togglePanel("ai")}
+              title="AI Assistance"
+            />
+            {aiPanelCollapsed ? null : (
+            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-3 text-xs">
+              <div className="flex min-h-0 flex-1 flex-col border border-white/10 bg-black/30 p-3 text-zinc-500">
+                <div className="mb-2 h-2 w-16 bg-zinc-800" />
+                <div className="space-y-2">
+                  <div className="h-2 w-4/5 bg-zinc-800" />
+                  <div className="h-2 w-2/3 bg-zinc-800" />
+                  <div className="h-2 w-3/4 bg-zinc-800" />
                 </div>
-                <p className="mt-2 leading-5 text-zinc-500">
-                  AI proposals will stay staged and reviewable before any scene changes. OpenInfer is not connected to this UI yet.
+                <p className="mt-4 max-w-56 leading-5 text-zinc-600">
+                  Proposal preview will appear here.
                 </p>
               </div>
 
-              <div className="border border-white/10 bg-black/30 p-2.5">
-                <div className="font-semibold uppercase tracking-[0.14em] text-zinc-400">
-                  Proposed Patch Placeholder
-                </div>
-                <ul className="mt-2 space-y-1.5 font-mono text-[10px] text-zinc-600">
-                  <li>scope: none</li>
-                  <li>base revision: scene rev {sampleScene.revision}</li>
-                  <li>operations: no staged proposal</li>
-                </ul>
-              </div>
+              <label className="block shrink-0">
+                <textarea
+                  className="min-h-20 w-full resize-none border border-white/10 bg-black/45 p-2.5 leading-5 text-zinc-500 outline-none placeholder:text-zinc-600"
+                  disabled
+                  placeholder="Describe a scoped scene change..."
+                />
+              </label>
 
-              <div className="mt-auto grid grid-cols-2 gap-2">
+              <div className="grid shrink-0 grid-cols-2 gap-2">
                 <button
                   className="border border-white/10 bg-zinc-900 px-3 py-2 font-semibold text-zinc-600"
                   disabled
@@ -604,39 +615,10 @@ export function EditorShell({ project }: EditorShellProps) {
                 </button>
               </div>
             </div>
+            )}
           </section>
         </aside>
       </main>
-
-      <footer className="grid h-8 shrink-0 grid-cols-[auto_auto_auto_auto_auto_1fr] items-center gap-3 border-t border-black bg-zinc-900 px-3 text-[11px] text-zinc-500 max-lg:grid-cols-[auto_auto_1fr]">
-        <span className="truncate">
-          Mode: <strong className="font-semibold text-zinc-300">Manual</strong>
-        </span>
-        <span className="hidden text-zinc-600 md:inline">
-          Tool:{" "}
-          <strong className="font-semibold text-zinc-300">
-            {activeTool?.label ?? "Select"}
-          </strong>
-        </span>
-        <span className="hidden text-zinc-600 md:inline">Rev {sampleScene.revision}</span>
-        <span className="hidden text-zinc-600 xl:inline">Workspace folder</span>
-        <span className="hidden text-zinc-600 xl:inline">
-          View: {displayMode} / grid {showGrid ? "on" : "off"} / bounds {showBounds ? "on" : "off"}
-        </span>
-        <span className="hidden truncate text-zinc-600 lg:inline">
-          Selection:{" "}
-          <strong className="font-semibold text-zinc-300">{selectionLabel}</strong>
-        </span>
-        <span className="hidden truncate text-zinc-600 xl:inline">
-          Material:{" "}
-          <strong className="font-semibold text-zinc-300">
-            {activeMaterial?.name ?? "None"}
-          </strong>
-        </span>
-        <span className="truncate text-right text-zinc-600">
-          {latestStatusMessage}
-        </span>
-      </footer>
     </div>
   );
 }
@@ -676,12 +658,16 @@ function SegmentedControl({
 }
 
 function PanelSectionHeader({
+  collapsed = false,
   compact = false,
   meta,
+  onToggle,
   title,
 }: {
+  collapsed?: boolean;
   compact?: boolean;
   meta: string;
+  onToggle?: () => void;
   title: string;
 }) {
   return (
@@ -693,9 +679,17 @@ function PanelSectionHeader({
       <h2 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-300">
         {title}
       </h2>
-      <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-zinc-600">
-        {meta}
-      </span>
+      <span className="sr-only">{meta}</span>
+      {onToggle ? (
+        <button
+          aria-label={`${collapsed ? "Expand" : "Collapse"} ${title}`}
+          className="ml-2 border border-white/10 px-1.5 py-0.5 text-[10px] text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200"
+          onClick={onToggle}
+          type="button"
+        >
+          {collapsed ? "+" : "-"}
+        </button>
+      ) : null}
     </div>
   );
 }

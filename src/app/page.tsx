@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { EditorShell } from "@/components/editor-shell/EditorShell";
+import { EditorShell, type ProjectSaveSummary } from "@/components/editor-shell/EditorShell";
 import { ConfirmDeleteProjectDialog } from "@/components/launcher/dialogs/ConfirmDeleteProjectDialog";
 import { LauncherTopBar } from "@/components/launcher/LauncherTopBar";
 import { ProjectActionList } from "@/components/launcher/ProjectActionList";
@@ -294,8 +294,20 @@ export default function Home() {
     setStatusMessage("Reference removed from workspace.");
   }
 
+  function handleProjectSaved(summary: ProjectSaveSummary) {
+    updateSelectedProject({
+      ...selectedProject,
+      componentCount: summary.componentCount,
+      lastOpenedLabel: "saved locally",
+      materialCount: summary.materialCount,
+      objectCount: summary.objectCount,
+      sceneCount: 1,
+    });
+    setStatusMessage(`Workspace saved locally at ${new Date(summary.savedAt).toLocaleTimeString()}.`);
+  }
+
   if (appMode === "editor") {
-    return <EditorShell project={selectedProject} />;
+    return <EditorShell key={selectedProject.projectId} onProjectSaved={handleProjectSaved} project={selectedProject} />;
   }
 
   return (

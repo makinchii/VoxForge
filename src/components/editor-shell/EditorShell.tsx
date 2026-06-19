@@ -11,34 +11,48 @@ import {
   PaintBucket,
   Paintbrush,
   Pipette,
+  Plus,
   Redo2,
   RotateCw,
+  Trash2,
   Undo2,
   type LucideIcon,
 } from "lucide-react";
 import { VoxelCanvas, type ViewAxisMove, type VoxelHoverPreview, type VoxelPointerHit } from "@/components/editor/VoxelCanvas";
+import { defaultMaterials } from "@/core/materials/defaultMaterials";
 import type { VoxForgeProjectMetadata } from "@/core/project/types";
 import {
+  insertEmptySceneObject,
   insertSceneVoxel,
-  insertTemplateObject,
+  insertSceneVoxelInObject,
   moveSceneObject,
   moveSceneVoxel,
   recolorSceneObject,
   recolorSceneVoxel,
   removeSceneObject,
   removeSceneVoxel,
+  renameSceneObject,
+  reparentSceneObject,
   rotateSceneObject,
 } from "@/core/scene/sceneEditing";
 import { sampleScene } from "@/core/scene/sampleScene";
-import { getSceneObjectCount } from "@/core/scene/sceneUtils";
+import { getSceneComponentCount, getSceneObjectCount } from "@/core/scene/sceneUtils";
 import type { Material, VoxelScene } from "@/core/scene/sceneTypes";
-import type { TemplateId } from "@/core/templates/templateTypes";
+import { createGroundPatchObject, createSimpleHouseObject, createSmallOakTreeObject, createSmallPondObject } from "@/core/templates/basicTemplates";
 
 type EditorShellProps = {
+  onProjectSaved?: (summary: ProjectSaveSummary) => void;
   project: VoxForgeProjectMetadata;
 };
 
-const menuItems = ["File", "Edit", "View", "Scene", "Tools", "Assist", "Help"];
+export type ProjectSaveSummary = {
+  componentCount: number;
+  materialCount: number;
+  objectCount: number;
+  savedAt: string;
+};
+
+const menuItems = ["File", "Edit", "View", "Scene", "Tools", "Help"];
 
 type ToolItem = {
   id: string;
@@ -101,7 +115,6 @@ const colorDialogPresets = ["#ffffff", "#000000", "#7f7f7f", ...extraPaletteColo
 
 const emptyPaletteSlotCount = 160;
 
-const defaultPrimitiveTemplateId: TemplateId = "tpl_house_simple";
 const transformToolRotation: [number, number, number] = [0, Math.PI / 2, 0];
 
 type EditScope = "vox" | "object";
@@ -118,6 +131,11 @@ type ColorChannel = "r" | "g" | "b";
 
 type RgbColor = Record<ColorChannel, number>;
 
+type SceneObjectNode = {
+  children: SceneObjectNode[];
+  object: VoxelScene["objects"][number];
+};
+
 type EditorHistorySnapshot = {
   activeMaterialId: string;
   hiddenObjectIds: string[];
@@ -128,42 +146,66 @@ type EditorHistorySnapshot = {
   selectedVoxelId: string;
 };
 
+type LocalProjectWorkspace = EditorHistorySnapshot & {
+  displayMode: "lit" | "solid";
+  projectId: string;
+  savedAt: string;
+  showBounds: boolean;
+  showGrid: boolean;
+  showSelectionColor: boolean;
+  version: 1;
+};
+
 const historyLimit = 60;
 
 type RightPanelId = "scene" | "inspector" | "ai";
 
-export function EditorShell({ project }: EditorShellProps) {
-  const [scene, setScene] = useState(sampleScene);
+type AiStreamState = "idle" | "connecting" | "streaming" | "complete" | "error";
+
+export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
+  const [initialWorkspace] = useState(() => readInitialWorkspace(project));
+  const [scene, setScene] = useState(initialWorkspace.scene);
   const objectCount = getSceneObjectCount(scene);
   const defaultObject =
-    sampleScene.objects.find((object) => object.objectId === "house_1") ??
-    sampleScene.objects[0];
+    initialWorkspace.scene.objects.find((object) => object.objectId === initialWorkspace.selectedObjectId) ??
+    initialWorkspace.scene.objects[0];
+  const defaultComponent =
+    defaultObject?.components.find((component) => component.componentId === initialWorkspace.selectedComponentId) ??
+    defaultObject?.components[0];
   const [activeToolId, setActiveToolId] = useState("select");
   const [selectedObjectId, setSelectedObjectId] = useState(
-    defaultObject?.objectId ?? ""
+    initialWorkspace.selectedObjectId || defaultObject?.objectId || ""
   );
   const [selectedComponentId, setSelectedComponentId] = useState(
-    defaultObject?.components[0]?.componentId ?? ""
+    initialWorkspace.selectedComponentId || defaultComponent?.componentId || ""
   );
   const [selectedVoxelId, setSelectedVoxelId] = useState(
-    defaultObject?.components[0]?.voxels[0]?.voxelId ?? ""
+    initialWorkspace.selectedVoxelId || defaultComponent?.voxels[0]?.voxelId || ""
   );
   const [activeMaterialId, setActiveMaterialId] = useState(
-    sampleScene.palette[0]?.materialId ?? ""
+    initialWorkspace.activeMaterialId || initialWorkspace.scene.palette[0]?.materialId || ""
   );
-  const [paletteSlots, setPaletteSlots] = useState(createInitialPaletteSlots);
+  const [paletteSlots, setPaletteSlots] = useState(initialWorkspace.paletteSlots);
   const [paletteDialogDraft, setPaletteDialogDraft] = useState("#ffffff");
   const [paletteDialogSlotId, setPaletteDialogSlotId] = useState<string | null>(null);
   const [editScope, setEditScope] = useState<EditScope>("vox");
   const [hoveredVoxelHit, setHoveredVoxelHit] = useState<VoxelPointerHit | null>(null);
   const [undoStack, setUndoStack] = useState<EditorHistorySnapshot[]>([]);
   const [redoStack, setRedoStack] = useState<EditorHistorySnapshot[]>([]);
-  const [hiddenObjectIds, setHiddenObjectIds] = useState<string[]>([]);
-  const [showGrid, setShowGrid] = useState(true);
-  const [showBounds, setShowBounds] = useState(false);
-  const [showSelectionColor, setShowSelectionColor] = useState(true);
-  const [displayMode, setDisplayMode] = useState<"lit" | "solid">("lit");
+  const [hiddenObjectIds, setHiddenObjectIds] = useState<string[]>(initialWorkspace.hiddenObjectIds);
+  const [showGrid, setShowGrid] = useState(initialWorkspace.showGrid);
+  const [showBounds, setShowBounds] = useState(initialWorkspace.showBounds);
+  const [showSelectionColor, setShowSelectionColor] = useState(initialWorkspace.showSelectionColor);
+  const [draggedObjectId, setDraggedObjectId] = useState<string | null>(null);
+  const [renamingObjectId, setRenamingObjectId] = useState<string | null>(null);
+  const [objectNameDraft, setObjectNameDraft] = useState("");
+  const [displayMode, setDisplayMode] = useState<"lit" | "solid">(initialWorkspace.displayMode);
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [collapsedPanels, setCollapsedPanels] = useState<RightPanelId[]>([]);
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiOutput, setAiOutput] = useState("");
+  const [aiError, setAiError] = useState("");
+  const [aiStreamState, setAiStreamState] = useState<AiStreamState>("idle");
   const [, setLatestStatusMessage] = useState("Manual workspace ready.");
   const activeMaterial =
     paletteSlots.find(
@@ -191,6 +233,12 @@ export function EditorShell({ project }: EditorShellProps) {
   const selectedObjectHidden = selectedObject
     ? hiddenObjectIds.includes(selectedObject.objectId)
     : false;
+  const viewportPreview =
+    hoverPreview ??
+    (showSelectionColor && selectedObject
+      ? getSelectedObjectPreview(selectedObject.objectId, selectedObject.components[0]?.componentId)
+      : undefined);
+  const sceneTree = buildSceneTree(scene);
   const scenePanelCollapsed = collapsedPanels.includes("scene");
   const inspectorPanelCollapsed = collapsedPanels.includes("inspector");
   const aiPanelCollapsed = collapsedPanels.includes("ai");
@@ -216,6 +264,52 @@ export function EditorShell({ project }: EditorShellProps) {
     setSelectedComponentId(snapshot.selectedComponentId);
     setSelectedVoxelId(snapshot.selectedVoxelId);
     setHoveredVoxelHit(null);
+  }
+
+  function getWorkspaceSnapshot(savedAt = new Date().toISOString()): LocalProjectWorkspace {
+    return {
+      ...getEditorSnapshot(),
+      displayMode,
+      projectId: project.projectId,
+      savedAt,
+      showBounds,
+      showGrid,
+      showSelectionColor,
+      version: 1,
+    };
+  }
+
+  function saveWorkspace() {
+    const savedAt = new Date().toISOString();
+    const workspace = getWorkspaceSnapshot(savedAt);
+
+    try {
+      window.localStorage.setItem(getWorkspaceStorageKey(project.projectId), JSON.stringify(workspace));
+      setFileMenuOpen(false);
+      setLatestStatusMessage("Workspace saved locally.");
+      onProjectSaved?.({
+        componentCount: getSceneComponentCount(scene),
+        materialCount: scene.palette.length,
+        objectCount: getSceneObjectCount(scene),
+        savedAt,
+      });
+    } catch {
+      setLatestStatusMessage("Workspace could not be saved locally.");
+    }
+  }
+
+  function exportWorkspace() {
+    const workspace = getWorkspaceSnapshot();
+    const blob = new Blob([JSON.stringify(workspace, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+
+    anchor.href = url;
+    anchor.download = `${slugify(project.folderName)}.workspace.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+    setFileMenuOpen(false);
+    setLatestStatusMessage("Workspace JSON exported.");
   }
 
   function pushUndoSnapshot() {
@@ -392,12 +486,167 @@ export function EditorShell({ project }: EditorShellProps) {
     );
   }
 
-  function insertTemplate(templateId: TemplateId, position?: [number, number, number]) {
+  async function submitAiPrompt() {
+    const prompt = aiPrompt.trim();
+
+    if (!prompt) {
+      setAiError("Enter a prompt before calling OpenInfer.");
+      setAiStreamState("error");
+      setLatestStatusMessage("AI prompt is empty.");
+      return;
+    }
+
+    setAiError("");
+    setAiOutput("");
+    setAiStreamState("connecting");
+    setLatestStatusMessage("Connecting to OpenInfer through VoxForge server route.");
+
+    try {
+      const response = await fetch("/api/agent/plan", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          prompt,
+          mode: "plan",
+          providerMode: "openinfer",
+          context: {
+            mode: "plan",
+            manualMode: "assist",
+            userPrompt: prompt,
+            workspace: {
+              projectId: project.projectId,
+              projectName: project.manifest.projectName,
+              folderName: project.folderName,
+              activeScenePath: project.manifest.activeScenePath,
+              previewScenePath: project.manifest.previewScenePath,
+              instructionsSummary: project.instructions,
+              referenceSummaries: project.references.map((reference) => ({
+                kind: reference.kind,
+                name: reference.name,
+                note: reference.note,
+                referenceId: reference.referenceId,
+              })),
+            },
+            editor: {
+              activeMaterialId,
+              activeToolId,
+              manualMode: "assist",
+              requestMode: "plan",
+            },
+            scene: {
+              sceneId: scene.sceneId,
+              name: scene.name,
+              revision: scene.revision,
+              world: scene.world,
+              palette: scene.palette,
+              objects: scene.objects.map((object) => ({
+                objectId: object.objectId,
+                name: object.name,
+                type: object.type,
+                version: object.version,
+                transform: object.transform,
+                components: object.components.map((component) => ({
+                  bounds: component.bounds,
+                  componentId: component.componentId,
+                  materialIds: Array.from(new Set(component.voxels.map((voxel) => voxel.materialId))),
+                  name: component.name,
+                  type: component.type,
+                  version: component.version,
+                  voxelCount: component.voxels.length,
+                })),
+              })),
+            },
+            selection: selectedComponent
+              ? {
+                  selection: {
+                    componentId: selectedComponent.componentId,
+                    objectId: selectedObject?.objectId ?? "",
+                    type: "component",
+                  },
+                  targetVersion: selectedComponent.version,
+                }
+              : selectedObject
+                ? {
+                    selection: { objectId: selectedObject.objectId, type: "object" },
+                    targetVersion: selectedObject.version,
+                  }
+                : { selection: { type: "scene" } },
+            availableActions: [
+              { type: "createObject" },
+              { type: "setComponentMaterial" },
+              { type: "addVoxels" },
+              { type: "createLayer" },
+            ],
+            availableTemplates: [
+              { name: "House Shell", templateId: "tpl_house_simple", type: "building.house" },
+              { name: "Curved Roof", templateId: "tpl_roof_japanese_curved", type: "roof.japanese_curved" },
+              { name: "Small Oak", templateId: "tpl_tree_oak_small", type: "nature.tree" },
+              { name: "Pond", templateId: "tpl_pond_small", type: "nature.pond" },
+            ],
+            constraints: {
+              allowRawVoxelEditing: false,
+              allowSourceAssetEditing: false,
+              forbiddenActions: ["deleteObject", "removeComponent", "removeVoxels", "replaceVoxels"],
+              maxOperations: 4,
+              maxVoxelChanges: 250,
+              preserveUserWork: true,
+              requireProposalOnly: true,
+            },
+          },
+        }),
+      });
+
+      if (!response.ok) {
+        const message = await readErrorResponse(response);
+        throw new Error(message || "OpenInfer request failed.");
+      }
+
+      setAiStreamState("streaming");
+      setLatestStatusMessage("OpenInfer proposal response received.");
+
+      const planResponse = (await response.json()) as {
+        message?: string;
+        rawModelText?: string;
+        proposal?: { summary?: string; warnings?: string[]; nonExecutableNotes?: string[] };
+      };
+      const output = planResponse.rawModelText || [
+        planResponse.proposal?.summary,
+        ...(planResponse.proposal?.warnings ?? []),
+        ...(planResponse.proposal?.nonExecutableNotes ?? []),
+      ].filter(Boolean).join("\n");
+
+      setAiOutput(output || planResponse.message || "No proposal text returned.");
+
+      setAiStreamState("complete");
+      setLatestStatusMessage("OpenInfer response complete. No scene changes were applied.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "OpenInfer request failed.";
+      setAiError(message);
+      setAiStreamState("error");
+      setLatestStatusMessage("OpenInfer request failed.");
+    }
+  }
+
+  function clearAiOutput() {
+    setAiError("");
+    setAiOutput("");
+    setAiStreamState("idle");
+    setLatestStatusMessage("AI output cleared.");
+  }
+
+  function createEmptyObject(position?: [number, number, number], parentObjectId: string | null = selectedObject?.objectId ?? null) {
     pushUndoSnapshot();
-    const result = insertTemplateObject(scene, { templateId, position });
+    const result = insertEmptySceneObject(scene, {
+      name: getNextObjectName(scene),
+      parentObjectId,
+      position,
+    });
     setScene(result.scene);
     setSelectedObjectId(result.object?.objectId ?? "");
-    setSelectedComponentId(result.object?.components[0]?.componentId ?? "");
+    setSelectedComponentId("");
+    setSelectedVoxelId("");
     setLatestStatusMessage(`${result.object?.name ?? "Object"} inserted.`);
   }
 
@@ -483,16 +732,27 @@ export function EditorShell({ project }: EditorShellProps) {
     pushUndoSnapshot();
     setScene(removeSceneObject(scene, object.objectId));
     setHiddenObjectIds((currentHiddenObjectIds) =>
-      currentHiddenObjectIds.filter((currentObjectId) => currentObjectId !== object.objectId)
+      currentHiddenObjectIds.filter(
+        (currentObjectId) => currentObjectId !== object.objectId && !isDescendantObject(scene, currentObjectId, object.objectId)
+      )
     );
 
-    if (selectedObjectId === object.objectId) {
+    if (selectedObjectId === object.objectId || isDescendantObject(scene, selectedObjectId, object.objectId)) {
       setSelectedObjectId("");
       setSelectedComponentId("");
       setSelectedVoxelId("");
     }
 
     setLatestStatusMessage(`${object.name} deleted.`);
+  }
+
+  function deleteSelectedObject() {
+    if (!selectedObject) {
+      setLatestStatusMessage("Select an object to delete.");
+      return;
+    }
+
+    deleteObject(selectedObject.objectId);
   }
 
   function deleteVoxel(objectId: string, componentId: string, voxelId: string) {
@@ -540,7 +800,7 @@ export function EditorShell({ project }: EditorShellProps) {
       if (editScope === "vox") {
         insertVoxelPrimitive(hit);
       } else {
-        insertTemplate(defaultPrimitiveTemplateId, getPrimitiveInsertPosition(hit));
+        createEmptyObject(getPrimitiveInsertPosition(hit), null);
       }
       return;
     }
@@ -679,6 +939,46 @@ export function EditorShell({ project }: EditorShellProps) {
     setLatestStatusMessage(`Voxel placed ${activeMaterial.name}.`);
   }
 
+  function insertGridVoxelPrimitive(position: [number, number, number]) {
+    if (!activeMaterial) {
+      setLatestStatusMessage("Choose a project palette material to place a voxel.");
+      return;
+    }
+
+    const sceneWithMaterial = ensureSceneMaterial(scene, activeMaterial);
+    const objectResult = selectedObject
+      ? { object: selectedObject, scene: sceneWithMaterial }
+      : insertEmptySceneObject(sceneWithMaterial, { name: getNextObjectName(sceneWithMaterial) });
+    const object = objectResult.object;
+
+    if (!object) {
+      setLatestStatusMessage("Create or select an object before placing voxels.");
+      return;
+    }
+
+    const localPosition = subVec3(position, object.transform.position);
+    const result = insertSceneVoxelInObject(
+      objectResult.scene,
+      object.objectId,
+      localPosition,
+      activeMaterial.id,
+    );
+
+    if (!result.voxelId) {
+      setLatestStatusMessage("Voxel placement blocked by an occupied cell.");
+      return;
+    }
+
+    const nextObject = result.scene.objects.find((currentObject) => currentObject.objectId === object.objectId);
+
+    pushUndoSnapshot();
+    setScene(result.scene);
+    setSelectedObjectId(object.objectId);
+    setSelectedComponentId(nextObject?.components[0]?.componentId ?? "");
+    setSelectedVoxelId(result.voxelId);
+    setLatestStatusMessage(`Voxel placed ${activeMaterial.name}.`);
+  }
+
   function handleViewportMoveWheel(move: ViewAxisMove) {
     if (activeToolId !== "move") {
       return;
@@ -743,6 +1043,10 @@ export function EditorShell({ project }: EditorShellProps) {
     return [left[0] + right[0], left[1] + right[1], left[2] + right[2]];
   }
 
+  function subVec3(left: [number, number, number], right: [number, number, number]): [number, number, number] {
+    return [left[0] - right[0], left[1] - right[1], left[2] - right[2]];
+  }
+
   function formatAxisOffset(offset: [number, number, number]) {
     const axisIndex = offset.findIndex((value) => value !== 0);
 
@@ -785,6 +1089,175 @@ export function EditorShell({ project }: EditorShellProps) {
     };
   }
 
+  function reparentObject(objectId: string, parentObjectId: string | null) {
+    const object = scene.objects.find((currentObject) => currentObject.objectId === objectId);
+
+    if (!object) {
+      setLatestStatusMessage("Dragged object no longer exists.");
+      return;
+    }
+
+    const nextScene = reparentSceneObject(scene, objectId, parentObjectId);
+
+    if (nextScene === scene) {
+      setLatestStatusMessage("Object could not be reparented there.");
+      return;
+    }
+
+    pushUndoSnapshot();
+    setScene(nextScene);
+    setSelectedObjectId(objectId);
+    setSelectedComponentId(object.components[0]?.componentId ?? "");
+    setSelectedVoxelId("");
+    setLatestStatusMessage(
+      parentObjectId
+        ? `${object.name} nested under ${scene.objects.find((parent) => parent.objectId === parentObjectId)?.name ?? "object"}.`
+        : `${object.name} moved to scene root.`
+    );
+  }
+
+  function beginRenameObject(objectId: string) {
+    const object = scene.objects.find((currentObject) => currentObject.objectId === objectId);
+
+    if (!object) {
+      return;
+    }
+
+    setRenamingObjectId(object.objectId);
+    setObjectNameDraft(object.name);
+  }
+
+  function commitRenameObject() {
+    if (!renamingObjectId) {
+      return;
+    }
+
+    const nextScene = renameSceneObject(scene, renamingObjectId, objectNameDraft);
+
+    if (nextScene !== scene) {
+      pushUndoSnapshot();
+      setScene(nextScene);
+      setLatestStatusMessage("Object renamed.");
+    }
+
+    setRenamingObjectId(null);
+    setObjectNameDraft("");
+  }
+
+  function renderSceneObjectNode(node: SceneObjectNode, depth = 0) {
+    const { object } = node;
+    const hidden = hiddenObjectIds.includes(object.objectId);
+    const selected = object.objectId === selectedObject?.objectId;
+
+    return (
+      <div key={object.objectId}>
+        <div
+          className={`grid grid-cols-[16px_1fr_auto_28px] items-center gap-2 border-x border-b border-white/10 px-2 py-1.5 transition ${
+            selected
+              ? "bg-zinc-100 text-zinc-950"
+              : draggedObjectId === object.objectId
+                ? "bg-sky-500/15 text-sky-100"
+                : "bg-zinc-950/60 text-zinc-400 hover:bg-white/5"
+          } ${hidden ? "opacity-45" : "opacity-100"}`}
+          draggable
+          onDragEnd={() => setDraggedObjectId(null)}
+          onDragOver={(event) => event.preventDefault()}
+          onDragStart={(event) => {
+            event.dataTransfer.effectAllowed = "move";
+            event.dataTransfer.setData("text/plain", object.objectId);
+            setDraggedObjectId(object.objectId);
+          }}
+          onDrop={(event) => {
+            event.preventDefault();
+            const droppedObjectId = event.dataTransfer.getData("text/plain") || draggedObjectId;
+            setDraggedObjectId(null);
+
+            if (droppedObjectId) {
+              reparentObject(droppedObjectId, object.objectId);
+            }
+          }}
+          style={{ paddingLeft: `${8 + depth * 14}px` }}
+        >
+          <span className={selected ? "text-zinc-500" : "text-zinc-600"}>
+            {node.children.length > 0 ? "▾" : "•"}
+          </span>
+          {renamingObjectId === object.objectId ? (
+            <input
+              autoFocus
+              className="min-w-0 border border-white/20 bg-black/40 px-1 py-0.5 text-xs text-zinc-100 outline-none focus:border-white/50"
+              onBlur={commitRenameObject}
+              onChange={(event) => setObjectNameDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  commitRenameObject();
+                }
+
+                if (event.key === "Escape") {
+                  setRenamingObjectId(null);
+                  setObjectNameDraft("");
+                }
+              }}
+              onPointerDown={(event) => event.stopPropagation()}
+              value={objectNameDraft}
+            />
+          ) : (
+            <button
+              className="truncate text-left"
+              onClick={() => selectObject(object.objectId)}
+              onDoubleClick={() => beginRenameObject(object.objectId)}
+              title="Select object. Double-click to rename. Drag onto another object to nest it."
+              type="button"
+            >
+              {object.name}
+            </button>
+          )}
+          <button
+            className={`text-right font-mono text-[10px] ${selected ? "text-zinc-600" : "text-zinc-500"}`}
+            onClick={() => selectObject(object.objectId)}
+            type="button"
+          >
+            {object.components.length}
+          </button>
+          <button
+            aria-label={`${hidden ? "Show" : "Hide"} ${object.name}`}
+            className={`border px-1 py-0.5 text-[10px] transition ${
+              selected
+                ? "border-zinc-300 text-zinc-700 hover:bg-zinc-200"
+                : "border-white/10 text-zinc-500 hover:bg-white/5 hover:text-zinc-200"
+            }`}
+            onClick={() => toggleObjectVisibility(object.objectId)}
+            title={`${hidden ? "Show" : "Hide"} object`}
+            type="button"
+          >
+            {hidden ? "--" : "on"}
+          </button>
+        </div>
+        {object.components.slice(0, 4).map((component) => (
+          <button
+            className={`grid w-full grid-cols-[24px_1fr_auto] items-center gap-2 border-x border-b border-white/10 px-2 py-1.5 text-left transition ${
+              component.componentId === selectedComponent?.componentId
+                ? "bg-white/15 text-zinc-100"
+                : selected
+                  ? "bg-white/10 text-zinc-300 hover:bg-white/15"
+                  : "bg-zinc-950/35 text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
+            } ${hidden ? "opacity-45" : "opacity-100"}`}
+            key={component.componentId}
+            onClick={() => selectComponent(object.objectId, component.componentId)}
+            style={{ paddingLeft: `${30 + depth * 14}px` }}
+            type="button"
+          >
+            <span />
+            <span className="truncate">{component.name}</span>
+            <span className="font-mono text-[10px]">
+              {component.voxels.length} vox
+            </span>
+          </button>
+        ))}
+        {node.children.map((childNode) => renderSceneObjectNode(childNode, depth + 1))}
+      </div>
+    );
+  }
+
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-zinc-950 font-sans text-zinc-100">
       <header className="flex h-11 shrink-0 items-center justify-between border-b border-black bg-zinc-900 px-3 text-[13px] shadow-[inset_0_1px_rgba(255,255,255,0.08)]">
@@ -802,13 +1275,43 @@ export function EditorShell({ project }: EditorShellProps) {
           </div>
           <nav className="hidden items-center gap-0.5 md:flex">
             {menuItems.map((item) => (
-              <button
-                className="px-2.5 py-1.5 text-zinc-300 transition hover:bg-white/10 hover:text-white"
-                key={item}
-                type="button"
-              >
-                {item}
-              </button>
+              item === "File" ? (
+                <div className="relative" key={item}>
+                  <button
+                    className={`px-2.5 py-1.5 text-zinc-300 transition hover:bg-white/10 hover:text-white ${fileMenuOpen ? "bg-white/10 text-white" : ""}`}
+                    onClick={() => setFileMenuOpen((open) => !open)}
+                    type="button"
+                  >
+                    {item}
+                  </button>
+                  {fileMenuOpen ? (
+                    <div className="absolute left-0 top-full z-40 mt-1 w-52 border border-white/10 bg-zinc-950 py-1 text-xs shadow-2xl shadow-black/40">
+                      <button
+                        className="block w-full px-3 py-2 text-left font-semibold text-zinc-200 transition hover:bg-white/10"
+                        onClick={saveWorkspace}
+                        type="button"
+                      >
+                        Save Workspace
+                      </button>
+                      <button
+                        className="block w-full px-3 py-2 text-left text-zinc-400 transition hover:bg-white/10 hover:text-zinc-100"
+                        onClick={exportWorkspace}
+                        type="button"
+                      >
+                        Export Workspace JSON
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : (
+                <button
+                  className="px-2.5 py-1.5 text-zinc-300 transition hover:bg-white/10 hover:text-white"
+                  key={item}
+                  type="button"
+                >
+                  {item}
+                </button>
+              )
             ))}
           </nav>
         </div>
@@ -826,22 +1329,9 @@ export function EditorShell({ project }: EditorShellProps) {
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          <SegmentedControl active="Manual" items={["Manual", "Assist"]} />
-          <SegmentedControl active="Plan" items={["Plan", "Build"]} subdued />
-          <button
-            className="border border-white/10 bg-zinc-950 px-3 py-1.5 text-xs font-semibold text-zinc-500"
-            disabled
-            type="button"
-          >
-            Save
-          </button>
-          <button
-            className="border border-white/10 bg-zinc-950 px-3 py-1.5 text-xs font-semibold text-zinc-500"
-            disabled
-            type="button"
-          >
-            Export
-          </button>
+          <span className="border border-white/10 bg-zinc-950 px-3 py-1.5 text-xs font-semibold text-zinc-500">
+            Local workspace
+          </span>
         </div>
       </header>
 
@@ -1029,10 +1519,11 @@ export function EditorShell({ project }: EditorShellProps) {
                 displayMode={displayMode}
                 hiddenObjectIds={hiddenObjectIds}
                 onMoveWheel={activeToolId === "move" ? handleViewportMoveWheel : undefined}
+                onGridPointerDown={activeToolId === "primitive" ? insertGridVoxelPrimitive : undefined}
                 onVoxelPointerDown={handleViewportHit}
                 onVoxelPointerOut={() => setHoveredVoxelHit(null)}
                 onVoxelPointerOver={setHoveredVoxelHit}
-                hoverPreview={hoverPreview}
+                hoverPreview={viewportPreview}
                 scene={scene}
                 selectedComponentId={selectedComponent?.componentId}
                 selectedObjectId={selectedObject?.objectId}
@@ -1054,15 +1545,47 @@ export function EditorShell({ project }: EditorShellProps) {
               />
               {scenePanelCollapsed ? null : (
               <div className="h-full min-h-0 overflow-auto p-1 pb-10 text-xs">
+                <div className="mb-1 grid grid-cols-[1fr_32px] gap-1">
+                  <button
+                    className="flex items-center justify-center gap-1 border border-white/10 bg-zinc-900 px-1.5 py-1.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-zinc-400 transition hover:bg-white/5 hover:text-zinc-100"
+                    onClick={() => createEmptyObject()}
+                    title={selectedObject ? `Add empty object under ${selectedObject.name}` : "Add empty object at scene root"}
+                    type="button"
+                  >
+                    <Plus aria-hidden="true" className="size-3" />
+                    Object
+                  </button>
+                  <button
+                    aria-label="Delete selected object"
+                    className="flex items-center justify-center border border-white/10 bg-zinc-900 px-1.5 py-1.5 text-zinc-500 transition hover:border-red-400/50 hover:bg-red-500/10 hover:text-red-100 disabled:text-zinc-700 disabled:hover:border-white/10 disabled:hover:bg-zinc-900"
+                    disabled={!selectedObject}
+                    onClick={deleteSelectedObject}
+                    title="Delete selected object and its children"
+                    type="button"
+                  >
+                    <Trash2 aria-hidden="true" className="size-3.5" />
+                  </button>
+                </div>
                 <button
                   className={`grid w-full grid-cols-[16px_1fr_auto] items-center gap-2 border border-white/10 px-2 py-1.5 text-left font-medium transition ${
                     selectedObject === null
                       ? "bg-zinc-100 text-zinc-950"
                       : "bg-zinc-900 text-zinc-100 hover:bg-white/10"
                   }`}
+                  onDragOver={(event) => event.preventDefault()}
+                  onDrop={(event) => {
+                    event.preventDefault();
+                    const droppedObjectId = event.dataTransfer.getData("text/plain") || draggedObjectId;
+                    setDraggedObjectId(null);
+
+                    if (droppedObjectId) {
+                      reparentObject(droppedObjectId, null);
+                    }
+                  }}
                   onClick={() => {
                     setSelectedObjectId("");
                     setSelectedComponentId("");
+                    setSelectedVoxelId("");
                     setLatestStatusMessage("Scene root selected.");
                   }}
                   type="button"
@@ -1073,64 +1596,7 @@ export function EditorShell({ project }: EditorShellProps) {
                     {objectCount}
                   </span>
                 </button>
-                {scene.objects.map((object) => {
-                  const hidden = hiddenObjectIds.includes(object.objectId);
-
-                  return (
-                  <div key={object.objectId}>
-                    <div
-                      className={`grid grid-cols-[16px_1fr_auto_28px] items-center gap-2 border-x border-b border-white/10 px-2 py-1.5 transition ${
-                        object.objectId === selectedObject?.objectId
-                          ? "bg-white/10 text-zinc-100"
-                          : "bg-zinc-950/60 text-zinc-400 hover:bg-white/5"
-                      } ${hidden ? "opacity-45" : "opacity-100"}`}
-                    >
-                      <button
-                        className="contents text-left"
-                        onClick={() => selectObject(object.objectId)}
-                        type="button"
-                      >
-                        <span className="text-zinc-600">▾</span>
-                        <span className="truncate">{object.name}</span>
-                        <span className="font-mono text-[10px] text-zinc-500">
-                          {object.components.length}
-                        </span>
-                      </button>
-                      <button
-                        aria-label={`${hidden ? "Show" : "Hide"} ${object.name}`}
-                        className="border border-white/10 px-1 py-0.5 text-[10px] text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200"
-                        onClick={() => toggleObjectVisibility(object.objectId)}
-                        title={`${hidden ? "Show" : "Hide"} object`}
-                        type="button"
-                      >
-                        {hidden ? "--" : "on"}
-                      </button>
-                    </div>
-                    {object.components.slice(0, 4).map((component) => (
-                      <button
-                        className={`grid w-full grid-cols-[24px_1fr_auto] items-center gap-2 border-x border-b border-white/10 px-2 py-1.5 text-left transition ${
-                          component.componentId === selectedComponent?.componentId
-                            ? "bg-zinc-100 text-zinc-950"
-                            : object.objectId === selectedObject?.objectId
-                              ? "bg-white/10 text-zinc-300 hover:bg-white/15"
-                              : "bg-zinc-950/35 text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
-                        } ${hidden ? "opacity-45" : "opacity-100"}`}
-                        key={component.componentId}
-                        onClick={() =>
-                          selectComponent(object.objectId, component.componentId)
-                        }
-                        type="button"
-                      >
-                        <span />
-                        <span className="truncate">{component.name}</span>
-                        <span className="font-mono text-[10px]">
-                          {component.voxels.length} vox
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                  );
-                })}
+                {sceneTree.map((node) => renderSceneObjectNode(node))}
               </div>
               )}
             </section>
@@ -1184,46 +1650,70 @@ export function EditorShell({ project }: EditorShellProps) {
           <section className={`${aiPanelCollapsed ? "shrink-0" : "min-h-0 flex-1"} flex flex-col overflow-hidden border border-white/10 bg-zinc-950/45`}>
             <PanelSectionHeader
               collapsed={aiPanelCollapsed}
-              meta="future-only"
+              meta={aiStreamState === "streaming" ? "streaming" : "server-side"}
               onToggle={() => togglePanel("ai")}
               title="AI Assistance"
             />
             {aiPanelCollapsed ? null : (
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-3 text-xs">
               <div className="flex min-h-0 flex-1 flex-col border border-white/10 bg-black/30 p-3 text-zinc-500">
-                <div className="mb-2 h-2 w-16 bg-zinc-800" />
-                <div className="space-y-2">
-                  <div className="h-2 w-4/5 bg-zinc-800" />
-                  <div className="h-2 w-2/3 bg-zinc-800" />
-                  <div className="h-2 w-3/4 bg-zinc-800" />
+                <span
+                  className={`mb-2 font-mono text-[10px] uppercase tracking-[0.1em] ${
+                    aiStreamState === "error"
+                      ? "text-red-300"
+                      : aiStreamState === "streaming" || aiStreamState === "connecting"
+                        ? "text-amber-300"
+                        : aiStreamState === "complete"
+                          ? "text-emerald-300"
+                          : "text-zinc-600"
+                  }`}
+                >
+                  {aiStreamState}
+                </span>
+                <div className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-5 text-zinc-300">
+                  {aiError ? (
+                    <span className="text-red-300">{aiError}</span>
+                  ) : aiOutput ? (
+                    aiOutput
+                  ) : (
+                    <div className="space-y-2 pt-1" aria-hidden="true">
+                      <div className="h-2 w-4/5 bg-zinc-800" />
+                      <div className="h-2 w-2/3 bg-zinc-800" />
+                      <div className="h-2 w-3/4 bg-zinc-800" />
+                    </div>
+                  )}
+                  {aiStreamState === "connecting" || aiStreamState === "streaming" ? (
+                    <span className="text-amber-300">▌</span>
+                  ) : null}
                 </div>
-                <p className="mt-4 max-w-56 leading-5 text-zinc-600">
-                  Proposal preview will appear here.
-                </p>
               </div>
 
               <label className="block shrink-0">
                 <textarea
-                  className="min-h-20 w-full resize-none border border-white/10 bg-black/45 p-2.5 leading-5 text-zinc-500 outline-none placeholder:text-zinc-600"
-                  disabled
+                  className="min-h-20 w-full resize-none border border-white/10 bg-black/45 p-2.5 leading-5 text-zinc-200 outline-none placeholder:text-zinc-600 disabled:text-zinc-600"
+                  disabled={aiStreamState === "connecting" || aiStreamState === "streaming"}
+                  onChange={(event) => setAiPrompt(event.target.value)}
                   placeholder="Describe a scoped scene change..."
+                  value={aiPrompt}
                 />
               </label>
 
               <div className="grid shrink-0 grid-cols-2 gap-2">
                 <button
-                  className="border border-white/10 bg-zinc-900 px-3 py-2 font-semibold text-zinc-600"
-                  disabled
+                  className="border border-zinc-100 bg-zinc-100 px-3 py-2 font-semibold text-zinc-950 transition hover:bg-white disabled:border-white/10 disabled:bg-zinc-900 disabled:text-zinc-600"
+                  disabled={aiStreamState === "connecting" || aiStreamState === "streaming"}
+                  onClick={submitAiPrompt}
                   type="button"
                 >
-                  Apply
+                  Send
                 </button>
                 <button
-                  className="border border-white/10 bg-zinc-900 px-3 py-2 font-semibold text-zinc-600"
-                  disabled
+                  className="border border-white/10 bg-zinc-900 px-3 py-2 font-semibold text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200 disabled:text-zinc-700"
+                  disabled={aiStreamState === "connecting" || aiStreamState === "streaming"}
+                  onClick={clearAiOutput}
                   type="button"
                 >
-                  Reject
+                  Clear
                 </button>
               </div>
             </div>
@@ -1344,6 +1834,269 @@ function formatVec3(value: [number, number, number] | undefined) {
   return value ? `[${value.join(", ")}]` : "No position";
 }
 
+function getSelectedObjectPreview(
+  objectId: string,
+  componentId: string | undefined,
+): VoxelHoverPreview | undefined {
+  if (!componentId) {
+    return undefined;
+  }
+
+  return {
+    color: "#38bdf8",
+    componentId,
+    objectId,
+    scope: "object",
+  };
+}
+
+function buildSceneTree(scene: VoxelScene): SceneObjectNode[] {
+  const nodesByObjectId = new Map<string, SceneObjectNode>(
+    scene.objects.map((object) => [object.objectId, { children: [], object }])
+  );
+  const roots: SceneObjectNode[] = [];
+
+  for (const object of scene.objects) {
+    const node = nodesByObjectId.get(object.objectId);
+
+    if (!node) {
+      continue;
+    }
+
+    const parentNode = object.parentObjectId
+      ? nodesByObjectId.get(object.parentObjectId)
+      : undefined;
+
+    if (parentNode && parentNode.object.objectId !== object.objectId) {
+      parentNode.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+
+  return roots;
+}
+
+function isDescendantObject(scene: VoxelScene, objectId: string, ancestorObjectId: string): boolean {
+  let currentObject = scene.objects.find((object) => object.objectId === objectId);
+
+  while (currentObject?.parentObjectId) {
+    if (currentObject.parentObjectId === ancestorObjectId) {
+      return true;
+    }
+
+    currentObject = scene.objects.find((object) => object.objectId === currentObject?.parentObjectId);
+  }
+
+  return false;
+}
+
+function getNextObjectName(scene: VoxelScene): string {
+  const names = new Set(scene.objects.map((object) => object.name));
+
+  if (!names.has("Object")) {
+    return "Object";
+  }
+
+  let index = 2;
+
+  while (names.has(`Object ${index}`)) {
+    index += 1;
+  }
+
+  return `Object ${index}`;
+}
+
+function readInitialWorkspace(project: VoxForgeProjectMetadata): LocalProjectWorkspace {
+  const fallbackWorkspace = createInitialWorkspace(project);
+
+  if (typeof window === "undefined") {
+    return fallbackWorkspace;
+  }
+
+  try {
+    const storedWorkspace = window.localStorage.getItem(getWorkspaceStorageKey(project.projectId));
+
+    if (!storedWorkspace) {
+      return fallbackWorkspace;
+    }
+
+    const parsedWorkspace = JSON.parse(storedWorkspace) as unknown;
+
+    if (!isLocalProjectWorkspace(parsedWorkspace, project.projectId)) {
+      return fallbackWorkspace;
+    }
+
+    return parsedWorkspace;
+  } catch {
+    return fallbackWorkspace;
+  }
+}
+
+function createInitialWorkspace(project: VoxForgeProjectMetadata): LocalProjectWorkspace {
+  const scene = createProjectScene(project);
+  const firstObject = scene.objects[0];
+  const firstComponent = firstObject?.components[0];
+  const firstVoxel = firstComponent?.voxels[0];
+
+  return {
+    activeMaterialId: scene.palette[0]?.materialId ?? "",
+    displayMode: "lit",
+    hiddenObjectIds: [],
+    paletteSlots: createInitialPaletteSlots(),
+    projectId: project.projectId,
+    savedAt: new Date().toISOString(),
+    scene,
+    selectedComponentId: firstComponent?.componentId ?? "",
+    selectedObjectId: firstObject?.objectId ?? "",
+    selectedVoxelId: firstVoxel?.voxelId ?? "",
+    showBounds: false,
+    showGrid: true,
+    showSelectionColor: true,
+    version: 1,
+  };
+}
+
+function createProjectScene(project: VoxForgeProjectMetadata): VoxelScene {
+  if (project.projectId === "project_demo_workshop") {
+    return createDemoWorkshopScene(project);
+  }
+
+  if (project.thumbnailKind === "blank") {
+    return {
+      sceneId: `scene_${project.projectId}`,
+      name: project.manifest.projectName,
+      revision: 1,
+      world: {
+        size: project.gridSize,
+        unit: "voxel",
+      },
+      palette: cloneData(defaultMaterials),
+      objects: [],
+    };
+  }
+
+  return {
+    ...cloneData(sampleScene),
+    sceneId: `scene_${project.projectId}`,
+    name: project.manifest.projectName,
+    world: {
+      size: project.gridSize,
+      unit: "voxel",
+    },
+  };
+}
+
+function createDemoWorkshopScene(project: VoxForgeProjectMetadata): VoxelScene {
+  return {
+    sceneId: `scene_${project.projectId}`,
+    name: project.manifest.projectName,
+    revision: 1,
+    world: {
+      size: project.gridSize,
+      unit: "voxel",
+    },
+    palette: cloneData(defaultMaterials),
+    objects: [
+      createGroundPatchObject({
+        objectId: "demo_ground",
+        name: "Demo Yard Grid",
+        transform: { position: [2, 0, 2], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      }),
+      createSimpleHouseObject({
+        objectId: "demo_workshop",
+        name: "Editable Workshop",
+        transform: { position: [14, 0, 12], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      }),
+      createSmallOakTreeObject({
+        objectId: "demo_oak_left",
+        name: "Left Oak",
+        transform: { position: [7, 0, 26], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      }),
+      createSmallOakTreeObject({
+        objectId: "demo_oak_right",
+        name: "Right Oak",
+        transform: { position: [31, 0, 10], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      }),
+      createSmallPondObject({
+        objectId: "demo_pond",
+        name: "Practice Pond",
+        transform: { position: [28, 0, 25], rotation: [0, 0, 0], scale: [1, 1, 1] },
+      }),
+      createSimpleHouseObject({
+        objectId: "demo_storage_shed",
+        name: "Storage Shed",
+        transform: { position: [6, 0, 8], rotation: [0, Math.PI / 2, 0], scale: [0.72, 0.72, 0.72] },
+      }),
+    ],
+  };
+}
+
+function isLocalProjectWorkspace(value: unknown, projectId: string): value is LocalProjectWorkspace {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const workspace = value as Partial<LocalProjectWorkspace>;
+
+  return (
+    workspace.version === 1 &&
+    workspace.projectId === projectId &&
+    isSceneLike(workspace.scene) &&
+    Array.isArray(workspace.paletteSlots) &&
+    Array.isArray(workspace.hiddenObjectIds)
+  );
+}
+
+function isSceneLike(value: unknown): value is VoxelScene {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const scene = value as Partial<VoxelScene>;
+
+  return Boolean(scene.sceneId && scene.world && Array.isArray(scene.palette) && Array.isArray(scene.objects));
+}
+
+function getWorkspaceStorageKey(projectId: string) {
+  return `voxforge.workspace.v1.${projectId}`;
+}
+
+function slugify(value: string) {
+  const slug = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+  return slug || "voxforge-workspace";
+}
+
+function cloneData<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+async function readErrorResponse(response: Response) {
+  const fallback = `OpenInfer request failed with status ${response.status}.`;
+
+  try {
+    const text = await response.text();
+
+    if (!text) {
+      return fallback;
+    }
+
+    try {
+      const parsed = JSON.parse(text) as { error?: unknown };
+      return typeof parsed.error === "string" ? parsed.error : fallback;
+    } catch {
+      return text;
+    }
+  } catch {
+    return fallback;
+  }
+}
+
 function createInitialPaletteSlots(): PaletteSlot[] {
   return [
     ...sampleScene.palette.map((material) => ({
@@ -1438,36 +2191,6 @@ function ensureSceneMaterial(scene: VoxelScene, slot: FilledPaletteSlot): VoxelS
   }
 
   return changed ? { ...scene, palette, revision: scene.revision + 1 } : scene;
-}
-
-function SegmentedControl({
-  active,
-  items,
-  subdued = false,
-}: {
-  active: string;
-  items: string[];
-  subdued?: boolean;
-}) {
-  return (
-    <div className="flex overflow-hidden border border-white/10 bg-zinc-950 text-xs">
-      {items.map((item) => (
-        <button
-          className={`px-2.5 py-1.5 font-semibold transition ${
-            item === active
-              ? subdued
-                ? "bg-zinc-800 text-zinc-200"
-                : "bg-zinc-100 text-zinc-950"
-              : "text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
-          }`}
-          key={item}
-          type="button"
-        >
-          {item}
-        </button>
-      ))}
-    </div>
-  );
 }
 
 function PanelSectionHeader({

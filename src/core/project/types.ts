@@ -1,6 +1,6 @@
 export type Vec3 = [number, number, number];
 
-export type ThumbnailKind = "harbor" | "pond" | "house" | "blank";
+export type ThumbnailKind = "harbor" | "pond" | "house" | "workshop" | "blank";
 
 export type ProjectStatus = "ready" | "draft" | "archived";
 

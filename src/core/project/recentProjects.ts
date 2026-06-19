@@ -2,6 +2,34 @@ import type { VoxForgeProjectMetadata } from "./types";
 
 export const recentProjects: VoxForgeProjectMetadata[] = [
   {
+    projectId: "project_demo_workshop",
+    folderName: "Demo Workshop",
+    description:
+      "A live-demo workspace with an editable cottage workshop, yard props, pond, and trees for testing manual voxel edits and local saves.",
+    projectType: "VoxForge workspace folder",
+    status: "ready",
+    lastOpenedLabel: "demo-ready",
+    manifestPath: "voxforge.project.json",
+    manifest: {
+      projectName: "Demo Workshop",
+      activeScenePath: "scenes/main.scene.json",
+      previewScenePath: "previews/project-preview.png",
+      instructionsPath: "instructions.md",
+      referencesPath: "references/",
+    },
+    gridSize: [48, 32, 48],
+    sceneCount: 1,
+    objectCount: 6,
+    componentCount: 13,
+    materialCount: 10,
+    thumbnailKind: "workshop",
+    instructions:
+      "Use this workspace for live demos. Try painting roof voxels, placing single voxels near the workshop, moving props, toggling Blocks, and saving the local workspace before switching projects.",
+    references: [],
+    notes:
+      "Demo-ready editable workspace seeded with independent scene data and local save support.",
+  },
+  {
     projectId: "project_harbor_workspace",
     folderName: "Harbor Workspace",
     description:

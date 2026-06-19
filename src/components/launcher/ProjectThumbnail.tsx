@@ -30,6 +30,15 @@ const shapeSets: Record<ThumbnailKind, string[]> = {
     "left-[27%] top-[49%] h-[7%] w-[8%] bg-yellow-300/75",
     "left-[56%] top-[49%] h-[7%] w-[8%] bg-yellow-300/75",
   ],
+  workshop: [
+    "left-[9%] top-[64%] h-[13%] w-[82%] bg-emerald-700/40",
+    "left-[19%] top-[45%] h-[22%] w-[42%] bg-stone-300/85",
+    "left-[16%] top-[36%] h-[11%] w-[48%] bg-red-900/90",
+    "left-[67%] top-[50%] h-[17%] w-[14%] bg-slate-500/85",
+    "left-[71%] top-[39%] h-[13%] w-[5%] bg-amber-900/80",
+    "left-[34%] top-[55%] h-[12%] w-[9%] bg-amber-950/85",
+    "left-[49%] top-[52%] h-[7%] w-[8%] bg-yellow-300/80",
+  ],
   blank: [
     "left-[18%] top-[65%] h-[2px] w-[64%] bg-zinc-500/60",
     "left-[20%] top-[47%] h-[2px] w-[58%] bg-zinc-600/55",

@@ -1,7 +1,9 @@
 import type { ThreeEvent } from "@react-three/fiber";
+import { useEffect, useMemo } from "react";
+import { BufferGeometry, Float32BufferAttribute } from "three";
 
 import { filterHiddenObjects, getMaterialColor } from "@/core/scene/sceneUtils";
-import type { Bounds, Vec3, ViewportRenderMode, Voxel, VoxelObject, VoxelScene } from "@/core/scene/sceneTypes";
+import type { Vec3, ViewportRenderMode, Voxel, VoxelScene } from "@/core/scene/sceneTypes";
 
 export type VoxelPointerHit = {
   objectId: string;
@@ -12,11 +14,18 @@ export type VoxelPointerHit = {
   faceNormal: Vec3;
 };
 
+export type VoxelHoverPreview = {
+  color?: string;
+  componentId: string;
+  objectId: string;
+  position?: Vec3;
+  scope: "object" | "primitive" | "voxel";
+  voxelId?: string;
+};
+
 type VoxelRendererProps = {
   scene: VoxelScene;
-  selectedObjectId?: string;
-  selectedComponentId?: string;
-  selectedVoxelId?: string;
+  hoverPreview?: VoxelHoverPreview;
   hiddenObjectIds?: string[];
   showBounds?: boolean;
   displayMode?: ViewportRenderMode;
@@ -29,9 +38,7 @@ type VoxelRendererProps = {
 
 export function VoxelRenderer({
   scene,
-  selectedObjectId,
-  selectedComponentId,
-  selectedVoxelId,
+  hoverPreview,
   hiddenObjectIds = [],
   showBounds = false,
   displayMode = "lit",
@@ -46,23 +53,20 @@ export function VoxelRenderer({
   return (
     <group>
       {visibleScene.objects.map((object) => {
-        const objectSelected = object.objectId === selectedObjectId;
-        const objectBounds = getObjectLocalBounds(object);
+        const objectPreviewed = hoverPreview?.objectId === object.objectId;
 
         return (
           <group key={object.objectId} position={object.transform.position} rotation={object.transform.rotation} scale={object.transform.scale}>
             {object.components.map((component) => {
-              const componentSelected = objectSelected && component.componentId === selectedComponentId;
-              const componentHighlighted = objectSelected && (!selectedComponentId || (componentSelected && !selectedVoxelId));
+              const componentPreviewed = objectPreviewed && hoverPreview?.componentId === component.componentId;
 
               return (
                 <group key={component.componentId}>
                   {component.voxels.map((voxel) => (
                     <VoxelMesh
                       componentId={component.componentId}
-                      componentHighlighted={componentHighlighted}
-                      componentSelected={componentSelected}
                       displayMode={displayMode}
+                      highlighted={isVoxelPreviewed(hoverPreview, object.objectId, component.componentId, voxel.voxelId)}
                       key={`${component.componentId}_${voxel.voxelId}`}
                       objectId={object.objectId}
                       onComponentPointerDown={onComponentPointerDown}
@@ -70,16 +74,20 @@ export function VoxelRenderer({
                       onVoxelPointerDown={onVoxelPointerDown}
                       onVoxelPointerOut={onVoxelPointerOut}
                       onVoxelPointerOver={onVoxelPointerOver}
+                      previewColor={hoverPreview?.color}
                       scene={scene}
-                      selected={componentSelected && voxel.voxelId === selectedVoxelId}
                       voxel={voxel}
                     />
                   ))}
-                  {showBounds ? <BoundsWireframe bounds={component.bounds} color={componentSelected ? "#38bdf8" : "#7f8ea3"} opacity={0.32} /> : null}
+                  {hoverPreview?.scope === "primitive" && componentPreviewed && hoverPreview.position ? (
+                    <PrimitivePreview color={hoverPreview.color ?? "#ffffff"} position={hoverPreview.position} />
+                  ) : null}
+                  {showBounds ? (
+                    <VoxelBoundaryLines color={componentPreviewed ? "#facc15" : "#cbd5e1"} voxels={component.voxels} />
+                  ) : null}
                 </group>
               );
             })}
-            {showBounds && objectBounds ? <BoundsWireframe bounds={objectBounds} color={objectSelected ? "#facc15" : "#a6b0c2"} opacity={0.48} /> : null}
           </group>
         );
       })}
@@ -88,36 +96,33 @@ export function VoxelRenderer({
 }
 
 function VoxelMesh({
-  componentHighlighted,
   componentId,
-  componentSelected,
   displayMode,
+  highlighted,
   objectId,
   onComponentPointerDown,
   onObjectPointerDown,
   onVoxelPointerDown,
   onVoxelPointerOut,
   onVoxelPointerOver,
+  previewColor,
   scene,
-  selected,
   voxel,
 }: {
-  componentHighlighted: boolean;
   componentId: string;
-  componentSelected: boolean;
   displayMode: ViewportRenderMode;
+  highlighted: boolean;
   objectId: string;
   onComponentPointerDown?: (objectId: string, componentId: string) => void;
   onObjectPointerDown?: (objectId: string) => void;
   onVoxelPointerDown?: (hit: VoxelPointerHit) => void;
   onVoxelPointerOut?: () => void;
   onVoxelPointerOver?: (hit: VoxelPointerHit) => void;
+  previewColor?: string;
   scene: VoxelScene;
-  selected: boolean;
   voxel: Voxel;
 }) {
-  const highlighted = selected || componentHighlighted;
-  const emissive = selected ? "#fb7185" : componentSelected ? "#38bdf8" : "#facc15";
+  const emissive = previewColor ?? "#facc15";
 
   return (
     <mesh
@@ -147,6 +152,57 @@ function VoxelMesh({
         />
       )}
     </mesh>
+  );
+}
+
+function PrimitivePreview({ color, position }: { color: string; position: Vec3 }) {
+  return (
+    <mesh position={[position[0] + 0.5, position[1] + 0.5, position[2] + 0.5]} renderOrder={3}>
+      <boxGeometry args={[1, 1, 1]} />
+      <meshStandardMaterial color={color} transparent opacity={0.42} roughness={0.72} depthWrite={false} />
+    </mesh>
+  );
+}
+
+function isVoxelPreviewed(
+  preview: VoxelHoverPreview | undefined,
+  objectId: string,
+  componentId: string,
+  voxelId: string,
+): boolean {
+  if (!preview || preview.objectId !== objectId) {
+    return false;
+  }
+
+  if (preview.scope === "object") {
+    return true;
+  }
+
+  if (preview.scope === "voxel") {
+    return preview.componentId === componentId && preview.voxelId === voxelId;
+  }
+
+  return false;
+}
+
+function VoxelBoundaryLines({ color, voxels }: { color: string; voxels: Voxel[] }) {
+  const geometry = useMemo(() => createVoxelBoundaryGeometry(voxels), [voxels]);
+
+  useEffect(() => {
+    return () => {
+      geometry.dispose();
+    };
+  }, [geometry]);
+
+  if (voxels.length === 0) {
+    return null;
+  }
+
+  return (
+    <lineSegments renderOrder={2}>
+      <primitive attach="geometry" object={geometry} />
+      <lineBasicMaterial color={color} depthWrite={false} transparent opacity={0.78} />
+    </lineSegments>
   );
 }
 
@@ -217,41 +273,105 @@ function getFaceNormal(event: ThreeEvent<PointerEvent>): Vec3 {
   return [Math.round(normal.x), Math.round(normal.y), Math.round(normal.z)];
 }
 
-function BoundsWireframe({ bounds, color, opacity }: { bounds: Bounds; color: string; opacity: number }) {
-  const size: Vec3 = [bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1], bounds.max[2] - bounds.min[2]];
-  const center: Vec3 = [bounds.min[0] + size[0] / 2, bounds.min[1] + size[1] / 2, bounds.min[2] + size[2] / 2];
+function createVoxelBoundaryGeometry(voxels: Voxel[]): BufferGeometry {
+  const occupiedPositions = new Set(voxels.map((voxel) => getPositionKey(voxel.position)));
+  const lineKeys = new Set<string>();
+  const positions: number[] = [];
 
-  return (
-    <mesh position={center} renderOrder={2}>
-      <boxGeometry args={size} />
-      <meshBasicMaterial color={color} wireframe transparent opacity={opacity} depthWrite={false} />
-    </mesh>
-  );
-}
+  for (const voxel of voxels) {
+    const [x, y, z] = voxel.position;
 
-function getObjectLocalBounds(object: VoxelObject): Bounds | null {
-  const positions: Vec3[] = [];
+    for (const face of voxelFaces) {
+      const neighbor: Vec3 = [x + face.normal[0], y + face.normal[1], z + face.normal[2]];
 
-  for (const component of object.components) {
-    for (const voxel of component.voxels) {
-      positions.push(voxel.position);
+      if (occupiedPositions.has(getPositionKey(neighbor))) {
+        continue;
+      }
+
+      for (const edge of face.edges) {
+        const start: Vec3 = [x + edge[0][0], y + edge[0][1], z + edge[0][2]];
+        const end: Vec3 = [x + edge[1][0], y + edge[1][1], z + edge[1][2]];
+        const lineKey = getLineKey(start, end);
+
+        if (lineKeys.has(lineKey)) {
+          continue;
+        }
+
+        lineKeys.add(lineKey);
+        positions.push(start[0], start[1], start[2], end[0], end[1], end[2]);
+      }
     }
   }
 
-  return getVoxelBounds(positions);
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
+  return geometry;
 }
 
-function getVoxelBounds(positions: Vec3[]): Bounds | null {
-  if (positions.length === 0) {
-    return null;
-  }
-
-  const xs = positions.map((position) => position[0]);
-  const ys = positions.map((position) => position[1]);
-  const zs = positions.map((position) => position[2]);
-
-  return {
-    min: [Math.min(...xs), Math.min(...ys), Math.min(...zs)],
-    max: [Math.max(...xs) + 1, Math.max(...ys) + 1, Math.max(...zs) + 1],
-  };
+function getPositionKey(position: Vec3): string {
+  return `${position[0]},${position[1]},${position[2]}`;
 }
+
+function getLineKey(start: Vec3, end: Vec3): string {
+  const startKey = getPositionKey(start);
+  const endKey = getPositionKey(end);
+
+  return startKey < endKey ? `${startKey}|${endKey}` : `${endKey}|${startKey}`;
+}
+
+const voxelFaces: Array<{ normal: Vec3; edges: Array<[Vec3, Vec3]> }> = [
+  {
+    normal: [1, 0, 0],
+    edges: [
+      [[1, 0, 0], [1, 1, 0]],
+      [[1, 1, 0], [1, 1, 1]],
+      [[1, 1, 1], [1, 0, 1]],
+      [[1, 0, 1], [1, 0, 0]],
+    ],
+  },
+  {
+    normal: [-1, 0, 0],
+    edges: [
+      [[0, 0, 0], [0, 0, 1]],
+      [[0, 0, 1], [0, 1, 1]],
+      [[0, 1, 1], [0, 1, 0]],
+      [[0, 1, 0], [0, 0, 0]],
+    ],
+  },
+  {
+    normal: [0, 1, 0],
+    edges: [
+      [[0, 1, 0], [0, 1, 1]],
+      [[0, 1, 1], [1, 1, 1]],
+      [[1, 1, 1], [1, 1, 0]],
+      [[1, 1, 0], [0, 1, 0]],
+    ],
+  },
+  {
+    normal: [0, -1, 0],
+    edges: [
+      [[0, 0, 0], [1, 0, 0]],
+      [[1, 0, 0], [1, 0, 1]],
+      [[1, 0, 1], [0, 0, 1]],
+      [[0, 0, 1], [0, 0, 0]],
+    ],
+  },
+  {
+    normal: [0, 0, 1],
+    edges: [
+      [[0, 0, 1], [1, 0, 1]],
+      [[1, 0, 1], [1, 1, 1]],
+      [[1, 1, 1], [0, 1, 1]],
+      [[0, 1, 1], [0, 0, 1]],
+    ],
+  },
+  {
+    normal: [0, 0, -1],
+    edges: [
+      [[0, 0, 0], [0, 1, 0]],
+      [[0, 1, 0], [1, 1, 0]],
+      [[1, 1, 0], [1, 0, 0]],
+      [[1, 0, 0], [0, 0, 0]],
+    ],
+  },
+];

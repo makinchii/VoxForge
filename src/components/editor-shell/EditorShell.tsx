@@ -16,17 +16,22 @@ import {
   Undo2,
   type LucideIcon,
 } from "lucide-react";
-import { VoxelCanvas } from "@/components/editor/VoxelCanvas";
+import { VoxelCanvas, type ViewAxisMove, type VoxelHoverPreview, type VoxelPointerHit } from "@/components/editor/VoxelCanvas";
 import type { VoxForgeProjectMetadata } from "@/core/project/types";
 import {
-  duplicateSceneObject,
+  insertSceneVoxel,
   insertTemplateObject,
-  recolorSceneComponent,
+  moveSceneObject,
+  moveSceneVoxel,
   recolorSceneObject,
+  recolorSceneVoxel,
   removeSceneObject,
+  removeSceneVoxel,
+  rotateSceneObject,
 } from "@/core/scene/sceneEditing";
 import { sampleScene } from "@/core/scene/sampleScene";
 import { getSceneObjectCount } from "@/core/scene/sceneUtils";
+import type { Material, VoxelScene } from "@/core/scene/sceneTypes";
 import type { TemplateId } from "@/core/templates/templateTypes";
 
 type EditorShellProps = {
@@ -92,13 +97,38 @@ const extraPaletteColors = [
   "#db2777",
 ];
 
-const emptyPaletteSlots = Array.from({ length: 160 }, (_, index) => `empty-${index}`);
+const colorDialogPresets = ["#ffffff", "#000000", "#7f7f7f", ...extraPaletteColors];
 
-const libraryItems: Array<{ label: string; templateId: TemplateId }> = [
-  { label: "House", templateId: "tpl_house_simple" },
-  { label: "Oak", templateId: "tpl_tree_oak_small" },
-  { label: "Pond", templateId: "tpl_pond_small" },
-];
+const emptyPaletteSlotCount = 160;
+
+const defaultPrimitiveTemplateId: TemplateId = "tpl_house_simple";
+const transformToolRotation: [number, number, number] = [0, Math.PI / 2, 0];
+
+type EditScope = "vox" | "object";
+
+type PaletteSlot = {
+  color: string | null;
+  id: string;
+  name: string;
+};
+
+type FilledPaletteSlot = PaletteSlot & { color: string };
+
+type ColorChannel = "r" | "g" | "b";
+
+type RgbColor = Record<ColorChannel, number>;
+
+type EditorHistorySnapshot = {
+  activeMaterialId: string;
+  hiddenObjectIds: string[];
+  paletteSlots: PaletteSlot[];
+  scene: VoxelScene;
+  selectedComponentId: string;
+  selectedObjectId: string;
+  selectedVoxelId: string;
+};
+
+const historyLimit = 60;
 
 type RightPanelId = "scene" | "inspector" | "ai";
 
@@ -115,27 +145,39 @@ export function EditorShell({ project }: EditorShellProps) {
   const [selectedComponentId, setSelectedComponentId] = useState(
     defaultObject?.components[0]?.componentId ?? ""
   );
+  const [selectedVoxelId, setSelectedVoxelId] = useState(
+    defaultObject?.components[0]?.voxels[0]?.voxelId ?? ""
+  );
   const [activeMaterialId, setActiveMaterialId] = useState(
     sampleScene.palette[0]?.materialId ?? ""
   );
+  const [paletteSlots, setPaletteSlots] = useState(createInitialPaletteSlots);
+  const [paletteDialogDraft, setPaletteDialogDraft] = useState("#ffffff");
+  const [paletteDialogSlotId, setPaletteDialogSlotId] = useState<string | null>(null);
+  const [editScope, setEditScope] = useState<EditScope>("vox");
+  const [hoveredVoxelHit, setHoveredVoxelHit] = useState<VoxelPointerHit | null>(null);
+  const [undoStack, setUndoStack] = useState<EditorHistorySnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<EditorHistorySnapshot[]>([]);
   const [hiddenObjectIds, setHiddenObjectIds] = useState<string[]>([]);
   const [showGrid, setShowGrid] = useState(true);
   const [showBounds, setShowBounds] = useState(false);
+  const [showSelectionColor, setShowSelectionColor] = useState(true);
   const [displayMode, setDisplayMode] = useState<"lit" | "solid">("lit");
   const [collapsedPanels, setCollapsedPanels] = useState<RightPanelId[]>([]);
   const [, setLatestStatusMessage] = useState("Manual workspace ready.");
-  const paletteItems = [
-    ...scene.palette.map((material) => ({
-      color: material.color,
-      id: material.materialId,
-      name: material.name,
-    })),
-    ...extraPaletteColors.map((color, index) => ({
-      color,
-      id: `custom_${index}`,
-      name: `Color ${index + 1}`,
-    })),
-  ];
+  const activeMaterial =
+    paletteSlots.find(
+      (material): material is FilledPaletteSlot =>
+        material.id === activeMaterialId && isFilledPaletteSlot(material)
+    ) ?? paletteSlots.find(isFilledPaletteSlot) ?? null;
+  const paletteDialogSlot = paletteDialogSlotId
+    ? paletteSlots.find((slot) => slot.id === paletteDialogSlotId) ?? null
+    : null;
+  const paletteDialogColor = normalizeHexColor(paletteDialogDraft);
+  const paletteDialogRgb = hexToRgb(paletteDialogColor ?? "#ffffff");
+  const hoverPreview = showSelectionColor
+    ? getHoverPreview(activeToolId, editScope, hoveredVoxelHit, activeMaterial)
+    : undefined;
   const selectedObject =
     scene.objects.find((object) => object.objectId === selectedObjectId) ??
     null;
@@ -143,9 +185,9 @@ export function EditorShell({ project }: EditorShellProps) {
     selectedObject?.components.find(
       (component) => component.componentId === selectedComponentId
     ) ?? null;
-  const activeMaterial =
-    paletteItems.find((material) => material.id === activeMaterialId) ??
-    paletteItems[0];
+  const selectedVoxel =
+    selectedComponent?.voxels.find((voxel) => voxel.voxelId === selectedVoxelId) ??
+    null;
   const selectedObjectHidden = selectedObject
     ? hiddenObjectIds.includes(selectedObject.objectId)
     : false;
@@ -153,9 +195,76 @@ export function EditorShell({ project }: EditorShellProps) {
   const inspectorPanelCollapsed = collapsedPanels.includes("inspector");
   const aiPanelCollapsed = collapsedPanels.includes("ai");
 
+  function getEditorSnapshot(): EditorHistorySnapshot {
+    return {
+      activeMaterialId,
+      hiddenObjectIds,
+      paletteSlots,
+      scene,
+      selectedComponentId,
+      selectedObjectId,
+      selectedVoxelId,
+    };
+  }
+
+  function restoreEditorSnapshot(snapshot: EditorHistorySnapshot) {
+    setScene(snapshot.scene);
+    setPaletteSlots(snapshot.paletteSlots);
+    setActiveMaterialId(snapshot.activeMaterialId);
+    setHiddenObjectIds(snapshot.hiddenObjectIds);
+    setSelectedObjectId(snapshot.selectedObjectId);
+    setSelectedComponentId(snapshot.selectedComponentId);
+    setSelectedVoxelId(snapshot.selectedVoxelId);
+    setHoveredVoxelHit(null);
+  }
+
+  function pushUndoSnapshot() {
+    const snapshot = getEditorSnapshot();
+    setUndoStack((currentStack) => [...currentStack, snapshot].slice(-historyLimit));
+    setRedoStack([]);
+  }
+
+  function undoEditorAction() {
+    const snapshot = undoStack.at(-1);
+
+    if (!snapshot) {
+      setLatestStatusMessage("Nothing to undo.");
+      return;
+    }
+
+    setRedoStack((currentStack) => [...currentStack, getEditorSnapshot()].slice(-historyLimit));
+    setUndoStack((currentStack) => currentStack.slice(0, -1));
+    restoreEditorSnapshot(snapshot);
+    setLatestStatusMessage("Undo applied.");
+  }
+
+  function redoEditorAction() {
+    const snapshot = redoStack.at(-1);
+
+    if (!snapshot) {
+      setLatestStatusMessage("Nothing to redo.");
+      return;
+    }
+
+    setUndoStack((currentStack) => [...currentStack, getEditorSnapshot()].slice(-historyLimit));
+    setRedoStack((currentStack) => currentStack.slice(0, -1));
+    restoreEditorSnapshot(snapshot);
+    setLatestStatusMessage("Redo applied.");
+  }
+
   function selectTool(tool: ToolItem) {
     if (tool.command) {
-      setLatestStatusMessage(`${tool.label} is staged for future history support.`);
+      if (tool.id === "undo") {
+        undoEditorAction();
+        return;
+      }
+
+      if (tool.id === "redo") {
+        redoEditorAction();
+        return;
+      }
+
+      setLatestStatusMessage(`${tool.label} command is unavailable.`);
       return;
     }
 
@@ -170,6 +279,7 @@ export function EditorShell({ project }: EditorShellProps) {
 
     setSelectedObjectId(object?.objectId ?? "");
     setSelectedComponentId(object?.components[0]?.componentId ?? "");
+    setSelectedVoxelId("");
     setLatestStatusMessage(
       object ? `${object.name} selected.` : "Scene selection cleared."
     );
@@ -185,9 +295,34 @@ export function EditorShell({ project }: EditorShellProps) {
 
     setSelectedObjectId(object?.objectId ?? "");
     setSelectedComponentId(component?.componentId ?? "");
+    setSelectedVoxelId("");
     setLatestStatusMessage(
       component ? `${component.name} component selected.` : "Component selection cleared."
     );
+  }
+
+  function selectVoxel(hit: VoxelPointerHit) {
+    const object = scene.objects.find(
+      (currentObject) => currentObject.objectId === hit.objectId
+    );
+    const component = object?.components.find(
+      (currentComponent) => currentComponent.componentId === hit.componentId
+    );
+
+    setSelectedObjectId(object?.objectId ?? "");
+    setSelectedComponentId(component?.componentId ?? "");
+    setSelectedVoxelId(component ? hit.voxelId : "");
+    setLatestStatusMessage(
+      component ? `${component.name} voxel selected.` : "Voxel selection cleared."
+    );
+  }
+
+  function clearSelection() {
+    setSelectedObjectId("");
+    setSelectedComponentId("");
+    setSelectedVoxelId("");
+    setHoveredVoxelHit(null);
+    setLatestStatusMessage("Selection cleared.");
   }
 
   function toggleObjectVisibility(objectId: string) {
@@ -224,6 +359,16 @@ export function EditorShell({ project }: EditorShellProps) {
     });
   }
 
+  function toggleSelectionColor() {
+    setShowSelectionColor((currentShowSelectionColor) => {
+      const nextShowSelectionColor = !currentShowSelectionColor;
+      setLatestStatusMessage(
+        `Selection color ${nextShowSelectionColor ? "shown" : "hidden"}.`
+      );
+      return nextShowSelectionColor;
+    });
+  }
+
   function toggleDisplayMode() {
     setDisplayMode((currentDisplayMode) => {
       const nextDisplayMode = currentDisplayMode === "lit" ? "solid" : "lit";
@@ -234,6 +379,11 @@ export function EditorShell({ project }: EditorShellProps) {
     });
   }
 
+  function selectEditScope(scope: EditScope) {
+    setEditScope(scope);
+    setLatestStatusMessage(`${scope === "vox" ? "Voxel" : "Object"} tool scope selected.`);
+  }
+
   function togglePanel(panelId: RightPanelId) {
     setCollapsedPanels((currentPanels) =>
       currentPanels.includes(panelId)
@@ -242,70 +392,397 @@ export function EditorShell({ project }: EditorShellProps) {
     );
   }
 
-  function insertTemplate(templateId: TemplateId) {
-    const result = insertTemplateObject(scene, { templateId });
+  function insertTemplate(templateId: TemplateId, position?: [number, number, number]) {
+    pushUndoSnapshot();
+    const result = insertTemplateObject(scene, { templateId, position });
     setScene(result.scene);
     setSelectedObjectId(result.object?.objectId ?? "");
     setSelectedComponentId(result.object?.components[0]?.componentId ?? "");
     setLatestStatusMessage(`${result.object?.name ?? "Object"} inserted.`);
   }
 
-  function duplicateSelectedObject() {
-    if (!selectedObject) {
-      setLatestStatusMessage("Select an object to duplicate.");
+  function selectPaletteSlot(slot: FilledPaletteSlot) {
+    setActiveMaterialId(slot.id);
+    setScene((currentScene) => ensureSceneMaterial(currentScene, slot));
+    setLatestStatusMessage(`${slot.name} material selected.`);
+  }
+
+  function openPaletteDialog(slot: PaletteSlot) {
+    setPaletteDialogSlotId(slot.id);
+    setPaletteDialogDraft(slot.color ?? "#ffffff");
+    setLatestStatusMessage(`${slot.name} color picker opened.`);
+  }
+
+  function closePaletteDialog() {
+    setPaletteDialogSlotId(null);
+  }
+
+  function applyPaletteDialog() {
+    if (!paletteDialogSlot) {
       return;
     }
 
-    const result = duplicateSceneObject(scene, selectedObject.objectId);
-    setScene(result.scene);
-    setSelectedObjectId(result.object?.objectId ?? selectedObject.objectId);
-    setSelectedComponentId(result.object?.components[0]?.componentId ?? "");
-    setLatestStatusMessage(`${result.object?.name ?? selectedObject.name} duplicated.`);
+    if (!paletteDialogColor) {
+      setLatestStatusMessage("Enter a valid hex color before applying.");
+      return;
+    }
+
+    fillPaletteSlot(paletteDialogSlot, paletteDialogColor);
+    closePaletteDialog();
   }
 
-  function deleteSelectedObject() {
-    if (!selectedObject) {
+  function updatePaletteDialogChannel(channel: ColorChannel, value: string) {
+    setPaletteDialogDraft(
+      rgbToHex({
+        ...paletteDialogRgb,
+        [channel]: Number(value),
+      })
+    );
+  }
+
+  function fillPaletteSlot(slot: PaletteSlot, color: string) {
+    const normalizedColor = normalizeHexColor(color) ?? "#ffffff";
+    const filledSlot: FilledPaletteSlot = { ...slot, color: normalizedColor };
+
+    pushUndoSnapshot();
+    setPaletteSlots((currentSlots) =>
+      currentSlots.some((currentSlot) => currentSlot.id === slot.id)
+        ? currentSlots.map((currentSlot) =>
+            currentSlot.id === slot.id ? filledSlot : currentSlot
+          )
+        : [...currentSlots, filledSlot]
+    );
+    setActiveMaterialId(slot.id);
+    setScene((currentScene) => ensureSceneMaterial(currentScene, filledSlot));
+    setLatestStatusMessage(`${slot.name} set to ${normalizedColor}.`);
+  }
+
+  function clearPaletteSlot(slot: FilledPaletteSlot) {
+    const nextSlots = paletteSlots.map((currentSlot) =>
+      currentSlot.id === slot.id ? { ...currentSlot, color: null } : currentSlot
+    );
+
+    pushUndoSnapshot();
+    setPaletteSlots(nextSlots);
+
+    if (activeMaterialId === slot.id) {
+      setActiveMaterialId(nextSlots.find(isFilledPaletteSlot)?.id ?? "");
+    }
+
+    setLatestStatusMessage(`${slot.name} palette slot cleared.`);
+  }
+
+  function deleteObject(objectId: string) {
+    const object = scene.objects.find((currentObject) => currentObject.objectId === objectId);
+
+    if (!object) {
       setLatestStatusMessage("Select an object to delete.");
       return;
     }
 
-    setScene(removeSceneObject(scene, selectedObject.objectId));
+    pushUndoSnapshot();
+    setScene(removeSceneObject(scene, object.objectId));
     setHiddenObjectIds((currentHiddenObjectIds) =>
-      currentHiddenObjectIds.filter((objectId) => objectId !== selectedObject.objectId)
+      currentHiddenObjectIds.filter((currentObjectId) => currentObjectId !== object.objectId)
     );
-    setSelectedObjectId("");
-    setSelectedComponentId("");
-    setLatestStatusMessage(`${selectedObject.name} deleted.`);
+
+    if (selectedObjectId === object.objectId) {
+      setSelectedObjectId("");
+      setSelectedComponentId("");
+      setSelectedVoxelId("");
+    }
+
+    setLatestStatusMessage(`${object.name} deleted.`);
   }
 
-  function recolorSelection() {
-    if (!selectedObject || !activeMaterial) {
-      setLatestStatusMessage("Select an object and palette material to recolor.");
+  function deleteVoxel(objectId: string, componentId: string, voxelId: string) {
+    const nextScene = removeSceneVoxel(scene, objectId, componentId, voxelId);
+
+    if (nextScene === scene) {
+      setLatestStatusMessage("Voxel could not be deleted.");
       return;
     }
 
-    const sceneHasMaterial = scene.palette.some(
-      (material) => material.materialId === activeMaterial.id
-    );
+    pushUndoSnapshot();
+    setScene(nextScene);
+    setSelectedObjectId(objectId);
+    setSelectedComponentId(componentId);
+    setSelectedVoxelId("");
+    setLatestStatusMessage("Voxel deleted.");
+  }
 
-    if (!sceneHasMaterial) {
-      setLatestStatusMessage("Choose a project palette material to recolor.");
+  function handleViewportHit(hit: VoxelPointerHit) {
+    if (activeToolId === "paint") {
+      recolorHit(hit, "paint");
       return;
     }
 
-    setScene(
-      selectedComponent
-        ? recolorSceneComponent(
-            scene,
-            selectedObject.objectId,
-            selectedComponent.componentId,
-            activeMaterial.id,
-          )
-        : recolorSceneObject(scene, selectedObject.objectId, activeMaterial.id)
+    if (activeToolId === "fill") {
+      recolorHit(hit, "fill");
+      return;
+    }
+
+    if (activeToolId === "erase") {
+      if (editScope === "vox") {
+        deleteVoxel(hit.objectId, hit.componentId, hit.voxelId);
+      } else {
+        deleteObject(hit.objectId);
+      }
+      return;
+    }
+
+    if (activeToolId === "picker") {
+      pickHitMaterial(hit);
+      return;
+    }
+
+    if (activeToolId === "primitive") {
+      if (editScope === "vox") {
+        insertVoxelPrimitive(hit);
+      } else {
+        insertTemplate(defaultPrimitiveTemplateId, getPrimitiveInsertPosition(hit));
+      }
+      return;
+    }
+
+    if (activeToolId === "move") {
+      selectMoveTarget(hit);
+      return;
+    }
+
+    if (activeToolId === "transform") {
+      if (editScope === "vox") {
+        selectVoxel(hit);
+        setLatestStatusMessage("Voxel transform is not meaningful yet. Switch to Object scope to rotate objects.");
+        return;
+      }
+
+      rotateHitObject(hit);
+      return;
+    }
+
+    if (activeToolId === "camera") {
+      setLatestStatusMessage("Camera tool active. Orbit drag or use W/S/A/R.");
+      return;
+    }
+
+    if (editScope === "vox") {
+      selectVoxel(hit);
+    } else {
+      selectObject(hit.objectId);
+    }
+  }
+
+  function recolorHit(hit: VoxelPointerHit, tool: "fill" | "paint") {
+    if (!activeMaterial) {
+      setLatestStatusMessage(`Choose a project palette material to ${tool}.`);
+      return;
+    }
+
+    const object = scene.objects.find((currentObject) => currentObject.objectId === hit.objectId);
+    const sceneWithMaterial = ensureSceneMaterial(scene, activeMaterial);
+
+    if (editScope === "vox") {
+      pushUndoSnapshot();
+      setScene(
+        recolorSceneVoxel(
+          sceneWithMaterial,
+          hit.objectId,
+          hit.componentId,
+          hit.voxelId,
+          activeMaterial.id,
+        )
+      );
+      setSelectedObjectId(hit.objectId);
+      setSelectedComponentId(hit.componentId);
+      setSelectedVoxelId(hit.voxelId);
+      setLatestStatusMessage(`Voxel ${tool === "fill" ? "filled" : "painted"} ${activeMaterial.name}.`);
+      return;
+    }
+
+    pushUndoSnapshot();
+    setScene(recolorSceneObject(sceneWithMaterial, hit.objectId, activeMaterial.id));
+    setSelectedObjectId(hit.objectId);
+    setSelectedComponentId("");
+    setSelectedVoxelId("");
+    setLatestStatusMessage(`${object?.name ?? "Object"} ${tool === "fill" ? "filled" : "painted"} ${activeMaterial.name}.`);
+  }
+
+  function pickHitMaterial(hit: VoxelPointerHit) {
+    const material = scene.palette.find((currentMaterial) => currentMaterial.materialId === hit.materialId);
+
+    if (!material) {
+      setLatestStatusMessage("Clicked voxel uses an unknown material.");
+      return;
+    }
+
+    fillPaletteSlot(
+      paletteSlots.find((slot) => slot.id === material.materialId) ?? {
+        color: null,
+        id: material.materialId,
+        name: material.name,
+      },
+      material.color,
     );
+    setActiveMaterialId(material.materialId);
+    setSelectedObjectId(hit.objectId);
+    setSelectedComponentId(hit.componentId);
+    setSelectedVoxelId(hit.voxelId);
+    setLatestStatusMessage(`${material.name} material picked.`);
+  }
+
+  function selectMoveTarget(hit: VoxelPointerHit) {
+    setSelectedObjectId(hit.objectId);
+    setSelectedComponentId(hit.componentId);
+    setSelectedVoxelId(editScope === "vox" ? hit.voxelId : "");
     setLatestStatusMessage(
-      `${selectedComponent?.name ?? selectedObject.name} recolored ${activeMaterial.name}.`
+      `${editScope === "vox" ? "Voxel" : "Object"} move target selected. Scroll to move along the view axis.`
     );
+  }
+
+  function rotateHitObject(hit: VoxelPointerHit) {
+    const object = scene.objects.find((currentObject) => currentObject.objectId === hit.objectId);
+
+    pushUndoSnapshot();
+    setScene(rotateSceneObject(scene, hit.objectId, transformToolRotation));
+    setSelectedObjectId(hit.objectId);
+    setSelectedComponentId(hit.componentId);
+    setSelectedVoxelId("");
+    setLatestStatusMessage(`${object?.name ?? "Object"} rotated 90 degrees.`);
+  }
+
+  function insertVoxelPrimitive(hit: VoxelPointerHit) {
+    if (!activeMaterial) {
+      setLatestStatusMessage("Choose a project palette material to place a voxel.");
+      return;
+    }
+
+    const sceneWithMaterial = ensureSceneMaterial(scene, activeMaterial);
+    const result = insertSceneVoxel(
+      sceneWithMaterial,
+      hit.objectId,
+      hit.componentId,
+      addVec3(hit.voxelPosition, hit.faceNormal),
+      activeMaterial.id,
+    );
+
+    if (!result.voxelId) {
+      setLatestStatusMessage("Voxel placement blocked by an occupied cell.");
+      return;
+    }
+
+    pushUndoSnapshot();
+    setScene(result.scene);
+    setSelectedObjectId(hit.objectId);
+    setSelectedComponentId(hit.componentId);
+    setSelectedVoxelId(result.voxelId);
+    setLatestStatusMessage(`Voxel placed ${activeMaterial.name}.`);
+  }
+
+  function handleViewportMoveWheel(move: ViewAxisMove) {
+    if (activeToolId !== "move") {
+      return;
+    }
+
+    const hit = hoveredVoxelHit;
+
+    if (editScope === "vox") {
+      const objectId = hit?.objectId ?? selectedObjectId;
+      const componentId = hit?.componentId ?? selectedComponentId;
+      const voxelId = hit?.voxelId ?? selectedVoxelId;
+
+      if (!objectId || !componentId || !voxelId) {
+        setLatestStatusMessage("Select or hover a voxel before scrolling to move.");
+        return;
+      }
+
+      const nextScene = moveSceneVoxel(scene, objectId, componentId, voxelId, move.offset);
+
+      if (nextScene === scene) {
+        setLatestStatusMessage("Voxel move blocked by an occupied cell.");
+        return;
+      }
+
+      pushUndoSnapshot();
+      setScene(nextScene);
+      setSelectedObjectId(objectId);
+      setSelectedComponentId(componentId);
+      setSelectedVoxelId(voxelId);
+      setLatestStatusMessage(`Voxel moved ${formatAxisOffset(move.offset)}.`);
+      return;
+    }
+
+    const objectId = hit?.objectId ?? selectedObjectId;
+    const object = scene.objects.find((currentObject) => currentObject.objectId === objectId);
+
+    if (!object) {
+      setLatestStatusMessage("Select or hover an object before scrolling to move.");
+      return;
+    }
+
+    pushUndoSnapshot();
+    setScene(moveSceneObject(scene, object.objectId, move.offset));
+    setSelectedObjectId(object.objectId);
+    setSelectedComponentId("");
+    setSelectedVoxelId("");
+    setLatestStatusMessage(`${object.name} moved ${formatAxisOffset(move.offset)}.`);
+  }
+
+  function getPrimitiveInsertPosition(hit: VoxelPointerHit): [number, number, number] {
+    const object = scene.objects.find((currentObject) => currentObject.objectId === hit.objectId);
+    const origin = object?.transform.position ?? [0, 0, 0];
+
+    return [
+      origin[0] + hit.voxelPosition[0] + 2,
+      0,
+      origin[2] + hit.voxelPosition[2] + 2,
+    ];
+  }
+
+  function addVec3(left: [number, number, number], right: [number, number, number]): [number, number, number] {
+    return [left[0] + right[0], left[1] + right[1], left[2] + right[2]];
+  }
+
+  function formatAxisOffset(offset: [number, number, number]) {
+    const axisIndex = offset.findIndex((value) => value !== 0);
+
+    if (axisIndex === -1) {
+      return "0";
+    }
+
+    const axis = ["X", "Y", "Z"][axisIndex];
+    const value = offset[axisIndex];
+
+    return `${value > 0 ? "+" : "-"}${axis}`;
+  }
+
+  function getHoverPreview(
+    toolId: string,
+    scope: EditScope,
+    hit: VoxelPointerHit | null,
+    material: FilledPaletteSlot | null,
+  ): VoxelHoverPreview | undefined {
+    if (!hit || toolId === "camera") {
+      return undefined;
+    }
+
+    if (toolId === "primitive" && scope === "vox") {
+      return {
+        color: material?.color,
+        componentId: hit.componentId,
+        objectId: hit.objectId,
+        position: addVec3(hit.voxelPosition, hit.faceNormal),
+        scope: "primitive",
+      };
+    }
+
+    return {
+      color: material?.color,
+      componentId: hit.componentId,
+      objectId: hit.objectId,
+      scope: scope === "object" ? "object" : "voxel",
+      voxelId: hit.voxelId,
+    };
   }
 
   return (
@@ -369,12 +846,16 @@ export function EditorShell({ project }: EditorShellProps) {
       </header>
 
       <main className="grid min-h-0 flex-1 grid-cols-[248px_minmax(0,1fr)_330px] gap-2 overflow-hidden bg-zinc-950 p-2 max-xl:grid-cols-[220px_minmax(0,1fr)_310px] max-lg:grid-cols-[220px_minmax(0,1fr)]">
-        <aside className="grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)] overflow-hidden border border-white/10 bg-zinc-900/80 shadow-2xl shadow-black/25">
+        <aside className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden border border-white/10 bg-zinc-900/80 shadow-2xl shadow-black/25">
           <section className="border-b border-white/10 p-2">
             <div className="mt-2 grid grid-cols-5 gap-1.5 max-xl:grid-cols-4">
               {toolbarItems.map((tool) => {
                 const { Icon, command, id, label, shortcut } = tool;
                 const active = id === activeToolId && !command;
+                const commandAvailable =
+                  !command ||
+                  (id === "undo" && undoStack.length > 0) ||
+                  (id === "redo" && redoStack.length > 0);
 
                 return (
                   <button
@@ -382,10 +863,13 @@ export function EditorShell({ project }: EditorShellProps) {
                     className={`group flex h-10 items-center justify-center border text-[10px] font-semibold transition ${
                       active
                         ? "border-zinc-100 bg-zinc-100 text-zinc-950"
-                        : command
-                          ? "border-white/5 bg-zinc-950/60 text-zinc-700 hover:border-white/10 hover:text-zinc-500"
+                        : command && !commandAvailable
+                          ? "border-white/5 bg-zinc-950/60 text-zinc-700"
+                          : command
+                            ? "border-white/10 bg-zinc-950 text-zinc-400 hover:border-white/30 hover:bg-white/5 hover:text-zinc-200"
                           : "border-white/10 bg-zinc-950 text-zinc-400 hover:border-white/30 hover:bg-white/5 hover:text-zinc-200"
                     }`}
+                    disabled={!commandAvailable}
                     key={label}
                     onClick={() => selectTool(tool)}
                     title={`${label} (${shortcut})`}
@@ -398,77 +882,39 @@ export function EditorShell({ project }: EditorShellProps) {
             </div>
           </section>
 
-          <section className="border-b border-white/10 p-2">
-            <div className="grid grid-cols-3 gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em]">
-              {libraryItems.map((item) => (
-                <button
-                  className="border border-white/10 bg-zinc-950 px-2 py-2 text-zinc-400 transition hover:border-white/30 hover:bg-white/5 hover:text-zinc-100"
-                  key={item.templateId}
-                  onClick={() => insertTemplate(item.templateId)}
-                  type="button"
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-            <div className="mt-1.5 grid grid-cols-3 gap-1.5 text-[10px] font-semibold uppercase tracking-[0.08em]">
-              <button
-                className="border border-white/10 bg-zinc-950 px-2 py-2 text-zinc-400 transition hover:border-white/30 hover:bg-white/5 hover:text-zinc-100 disabled:text-zinc-700 disabled:hover:border-white/10 disabled:hover:bg-zinc-950"
-                disabled={!selectedObject}
-                onClick={duplicateSelectedObject}
-                type="button"
-              >
-                Duplicate
-              </button>
-              <button
-                className="border border-white/10 bg-zinc-950 px-2 py-2 text-zinc-400 transition hover:border-white/30 hover:bg-white/5 hover:text-zinc-100 disabled:text-zinc-700 disabled:hover:border-white/10 disabled:hover:bg-zinc-950"
-                disabled={!selectedObject}
-                onClick={recolorSelection}
-                type="button"
-              >
-                Recolor
-              </button>
-              <button
-                className="border border-white/10 bg-zinc-950 px-2 py-2 text-zinc-400 transition hover:border-red-400/50 hover:bg-red-500/10 hover:text-red-100 disabled:text-zinc-700 disabled:hover:border-white/10 disabled:hover:bg-zinc-950"
-                disabled={!selectedObject}
-                onClick={deleteSelectedObject}
-                type="button"
-              >
-                Delete
-              </button>
-            </div>
-          </section>
-
           <section className="min-h-0 overflow-hidden p-2">
             <div className="h-full overflow-hidden border border-white/10 bg-zinc-950/55 p-px text-xs">
               <div className="grid grid-cols-5 gap-px overflow-hidden">
-                {paletteItems.map((material) => (
-                  <button
-                    aria-label={material.name}
-                    className={`aspect-square w-full border transition ${
-                      material.id === activeMaterial?.id
-                        ? "border-zinc-100 ring-1 ring-zinc-100"
-                        : "border-white/10 hover:border-white/40"
-                    }`}
-                    key={material.id}
-                    onClick={() => {
-                      setActiveMaterialId(material.id);
-                      setLatestStatusMessage(`${material.name} material selected.`);
-                    }}
-                    style={{ backgroundColor: material.color }}
-                    title={material.name}
-                    type="button"
-                  />
-                ))}
-                {emptyPaletteSlots.map((slot) => (
-                  <button
-                    aria-label="Empty color slot"
-                    className="aspect-square w-full border border-white/10 bg-zinc-800/70 transition hover:border-white/30 hover:bg-zinc-700"
-                    key={slot}
-                    onClick={() => setLatestStatusMessage("Empty color slot reserved for custom palette colors.")}
-                    type="button"
-                  />
-                ))}
+                {paletteSlots.map((slot) =>
+                  isFilledPaletteSlot(slot) ? (
+                    <button
+                      aria-label={slot.name}
+                      className={`aspect-square w-full border transition ${
+                        slot.id === activeMaterial?.id
+                          ? "border-zinc-100 ring-1 ring-zinc-100"
+                          : "border-white/10 hover:border-white/40"
+                      }`}
+                      key={slot.id}
+                      onClick={() => selectPaletteSlot(slot)}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        clearPaletteSlot(slot);
+                      }}
+                      style={{ backgroundColor: slot.color }}
+                      title={`${slot.name} - right-click to clear`}
+                      type="button"
+                    />
+                  ) : (
+                    <button
+                      aria-label={`Set ${slot.name}`}
+                      className="aspect-square w-full border border-white/10 bg-zinc-800/70 transition hover:border-white/30 hover:bg-zinc-700"
+                      key={slot.id}
+                      onClick={() => openPaletteDialog(slot)}
+                      title="Click to choose a color"
+                      type="button"
+                    />
+                  )
+                )}
               </div>
             </div>
           </section>
@@ -502,7 +948,45 @@ export function EditorShell({ project }: EditorShellProps) {
               Snap 1 voxel
             </div>
           </div>
-          <div className="flex h-9 shrink-0 items-center justify-end border-b border-white/10 bg-zinc-950 px-3 text-xs">
+          <div className="flex h-9 shrink-0 items-center justify-between border-b border-white/10 bg-zinc-950 px-3 text-xs">
+            <div className="flex items-center gap-1">
+              <span className="mr-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-600">
+                Scope
+              </span>
+              {(["vox", "object"] as const).map((scope) => (
+                <button
+                  className={`border border-white/10 px-2 py-1 font-semibold transition ${
+                    editScope === scope
+                      ? "bg-zinc-100 text-zinc-950"
+                      : "bg-zinc-900 text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
+                  }`}
+                  key={scope}
+                  onClick={() => selectEditScope(scope)}
+                  type="button"
+                >
+                  {scope === "vox" ? "Vox" : "Object"}
+                </button>
+              ))}
+              <button
+                className="ml-2 border border-white/10 bg-zinc-900 px-2 py-1 font-semibold text-zinc-500 transition hover:bg-white/5 hover:text-zinc-300 disabled:text-zinc-700 disabled:hover:bg-zinc-900"
+                disabled={!selectedObjectId && !selectedComponentId && !selectedVoxelId}
+                onClick={clearSelection}
+                type="button"
+              >
+                Clear Sel
+              </button>
+              <button
+                className={`border border-white/10 px-2 py-1 font-semibold transition ${
+                  showSelectionColor
+                    ? "bg-zinc-100 text-zinc-950"
+                    : "bg-zinc-900 text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
+                }`}
+                onClick={toggleSelectionColor}
+                type="button"
+              >
+                Sel Color
+              </button>
+            </div>
             <div className="flex items-center gap-1">
               <button
                 className={`border border-white/10 px-2 py-1 transition ${
@@ -544,11 +1028,15 @@ export function EditorShell({ project }: EditorShellProps) {
               <VoxelCanvas
                 displayMode={displayMode}
                 hiddenObjectIds={hiddenObjectIds}
-                onComponentPointerDown={selectComponent}
-                onObjectPointerDown={selectObject}
+                onMoveWheel={activeToolId === "move" ? handleViewportMoveWheel : undefined}
+                onVoxelPointerDown={handleViewportHit}
+                onVoxelPointerOut={() => setHoveredVoxelHit(null)}
+                onVoxelPointerOver={setHoveredVoxelHit}
+                hoverPreview={hoverPreview}
                 scene={scene}
                 selectedComponentId={selectedComponent?.componentId}
                 selectedObjectId={selectedObject?.objectId}
+                selectedVoxelId={selectedVoxel?.voxelId}
                 showBounds={showBounds}
                 showGrid={showGrid}
               />
@@ -656,6 +1144,7 @@ export function EditorShell({ project }: EditorShellProps) {
               />
               {inspectorPanelCollapsed ? null : (
               <dl className="divide-y divide-white/10 text-xs">
+                <InspectorRow label="Scope" value={editScope === "vox" ? "Vox" : "Object"} />
                 <InspectorRow label="Object" value={selectedObject?.name ?? "No selection"} />
                 <InspectorRow label="Object ID" value={selectedObject?.objectId ?? "none"} />
                 <InspectorRow
@@ -666,6 +1155,7 @@ export function EditorShell({ project }: EditorShellProps) {
                   label="Component ID"
                   value={selectedComponent?.componentId ?? "none"}
                 />
+                <InspectorRow label="Voxel ID" value={selectedVoxel?.voxelId ?? "none"} />
                 <InspectorRow label="Type" value={selectedObject?.type ?? "scene"} />
                 <InspectorRow
                   label="Voxels"
@@ -741,12 +1231,213 @@ export function EditorShell({ project }: EditorShellProps) {
           </section>
         </aside>
       </main>
+      {paletteDialogSlot ? (
+        <div
+          aria-labelledby="palette-color-title"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              closePaletteDialog();
+            }
+          }}
+          role="dialog"
+        >
+          <div className="w-full max-w-sm border border-white/15 bg-zinc-950 shadow-2xl shadow-black/60">
+            <div className="flex h-10 items-center justify-between border-b border-white/10 bg-zinc-900 px-3">
+              <h2
+                className="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-200"
+                id="palette-color-title"
+              >
+                Pick Color
+              </h2>
+              <button
+                className="border border-white/10 px-2 py-1 text-xs text-zinc-400 transition hover:bg-white/5 hover:text-zinc-100"
+                onClick={closePaletteDialog}
+                type="button"
+              >
+                Close
+              </button>
+            </div>
+            <div className="space-y-4 p-4 text-xs">
+              <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-3">
+                <div
+                  className="h-20 border border-white/15"
+                  style={{ backgroundColor: paletteDialogColor ?? "#ffffff" }}
+                />
+                <label className="block">
+                  <span className="mb-1 block font-semibold uppercase tracking-[0.12em] text-zinc-500">
+                    Hex
+                  </span>
+                  <input
+                    className="h-9 w-full border border-white/10 bg-black px-2 font-mono text-zinc-100 outline-none transition focus:border-white/40"
+                    maxLength={7}
+                    onChange={(event) => setPaletteDialogDraft(event.target.value)}
+                    placeholder="#ffffff"
+                    value={paletteDialogDraft}
+                  />
+                  <span className="mt-1 block text-[10px] text-zinc-600">
+                    {paletteDialogColor ? paletteDialogColor : "Enter #rgb or #rrggbb"}
+                  </span>
+                </label>
+              </div>
+              <div className="space-y-2">
+                {(["r", "g", "b"] as const).map((channel) => (
+                  <label
+                    className="grid grid-cols-[18px_minmax(0,1fr)_34px] items-center gap-2 font-mono text-[11px] uppercase text-zinc-500"
+                    key={channel}
+                  >
+                    <span>{channel}</span>
+                    <input
+                      className="accent-zinc-100"
+                      max={255}
+                      min={0}
+                      onChange={(event) =>
+                        updatePaletteDialogChannel(channel, event.target.value)
+                      }
+                      type="range"
+                      value={paletteDialogRgb[channel]}
+                    />
+                    <span className="text-right text-zinc-300">
+                      {paletteDialogRgb[channel]}
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <div className="grid grid-cols-8 gap-1">
+                {colorDialogPresets.map((color, index) => (
+                  <button
+                    aria-label={`Preset ${color}`}
+                    className="aspect-square border border-white/10 transition hover:border-white/50"
+                    key={`${color}-${index}`}
+                    onClick={() => setPaletteDialogDraft(color)}
+                    style={{ backgroundColor: color }}
+                    type="button"
+                  />
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  className="border border-white/10 bg-zinc-900 px-3 py-2 font-semibold text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200"
+                  onClick={closePaletteDialog}
+                  type="button"
+                >
+                  Cancel
+                </button>
+                <button
+                  className="border border-zinc-100 bg-zinc-100 px-3 py-2 font-semibold text-zinc-950 transition hover:bg-white"
+                  onClick={applyPaletteDialog}
+                  type="button"
+                >
+                  Apply
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
 
 function formatVec3(value: [number, number, number] | undefined) {
   return value ? `[${value.join(", ")}]` : "No position";
+}
+
+function createInitialPaletteSlots(): PaletteSlot[] {
+  return [
+    ...sampleScene.palette.map((material) => ({
+      color: material.color,
+      id: material.materialId,
+      name: material.name,
+    })),
+    ...extraPaletteColors.map((color, index) => ({
+      color,
+      id: `custom_${index}`,
+      name: `Color ${index + 1}`,
+    })),
+    ...Array.from({ length: emptyPaletteSlotCount }, (_, index) => ({
+      color: null,
+      id: `empty_${index}`,
+      name: `Empty ${index + 1}`,
+    })),
+  ];
+}
+
+function isFilledPaletteSlot(slot: PaletteSlot): slot is FilledPaletteSlot {
+  return slot.color !== null;
+}
+
+function normalizeHexColor(value: string): string | null {
+  const raw = value.trim().replace(/^#/, "");
+
+  if (/^[0-9a-fA-F]{3}$/.test(raw)) {
+    return `#${raw
+      .split("")
+      .map((character) => `${character}${character}`)
+      .join("")}`.toLowerCase();
+  }
+
+  if (/^[0-9a-fA-F]{6}$/.test(raw)) {
+    return `#${raw.toLowerCase()}`;
+  }
+
+  return null;
+}
+
+function hexToRgb(value: string): RgbColor {
+  const color = normalizeHexColor(value) ?? "#ffffff";
+
+  return {
+    r: Number.parseInt(color.slice(1, 3), 16),
+    g: Number.parseInt(color.slice(3, 5), 16),
+    b: Number.parseInt(color.slice(5, 7), 16),
+  };
+}
+
+function rgbToHex(color: RgbColor): string {
+  return `#${hexChannel(color.r)}${hexChannel(color.g)}${hexChannel(color.b)}`;
+}
+
+function hexChannel(value: number): string {
+  return Math.max(0, Math.min(255, value)).toString(16).padStart(2, "0");
+}
+
+function ensureSceneMaterial(scene: VoxelScene, slot: FilledPaletteSlot): VoxelScene {
+  const material: Material = {
+    color: slot.color,
+    materialId: slot.id,
+    name: slot.name,
+  };
+  let found = false;
+  let changed = false;
+  const palette = scene.palette.map((currentMaterial) => {
+    if (currentMaterial.materialId !== material.materialId) {
+      return currentMaterial;
+    }
+
+    found = true;
+
+    if (
+      currentMaterial.color === material.color &&
+      currentMaterial.name === material.name
+    ) {
+      return currentMaterial;
+    }
+
+    changed = true;
+    return material;
+  });
+
+  if (!found) {
+    return {
+      ...scene,
+      palette: [...scene.palette, material],
+      revision: scene.revision + 1,
+    };
+  }
+
+  return changed ? { ...scene, palette, revision: scene.revision + 1 } : scene;
 }
 
 function SegmentedControl({

@@ -8,11 +8,12 @@ import { CameraRig } from "@/components/editor/CameraRig";
 import { GridFloor } from "@/components/editor/GridFloor";
 import { ViewportBackground } from "@/components/editor/ViewportBackground";
 import { ViewportLighting } from "@/components/editor/ViewportLighting";
-import { VoxelRenderer, type VoxelPointerHit } from "@/components/editor/VoxelRenderer";
+import { VoxelRenderer, type VoxelHoverPreview, type VoxelPointerHit } from "@/components/editor/VoxelRenderer";
 import { sampleScene } from "@/core/scene/sampleScene";
 import type { Vec3, ViewportBackgroundPreset, ViewportLightingPreset, ViewportRenderSettings, VoxelScene } from "@/core/scene/sceneTypes";
 
 export type { VoxelPointerHit } from "@/components/editor/VoxelRenderer";
+export type { VoxelHoverPreview } from "@/components/editor/VoxelRenderer";
 
 export type ViewAxisMove = {
   axis: "x" | "y" | "z";
@@ -24,6 +25,10 @@ type VoxelCanvasProps = {
   selectedObjectId?: string;
   selectedComponentId?: string;
   selectedVoxelId?: string;
+  focusObjectId?: string;
+  focusComponentId?: string;
+  focusVoxelId?: string;
+  hoverPreview?: VoxelHoverPreview;
   hiddenObjectIds?: string[];
   showGrid?: boolean;
   showBounds?: boolean;
@@ -42,6 +47,10 @@ export function VoxelCanvas({
   selectedObjectId,
   selectedComponentId,
   selectedVoxelId,
+  focusObjectId,
+  focusComponentId,
+  focusVoxelId,
+  hoverPreview,
   hiddenObjectIds = [],
   showGrid = true,
   showBounds = false,
@@ -74,9 +83,7 @@ export function VoxelCanvas({
         <VoxelRenderer
           displayMode={renderMode}
           scene={scene}
-          selectedObjectId={selectedObjectId}
-          selectedComponentId={selectedComponentId}
-          selectedVoxelId={selectedVoxelId}
+          hoverPreview={hoverPreview}
           hiddenObjectIds={hiddenObjectIds}
           showBounds={showBounds}
           onVoxelPointerDown={onVoxelPointerDown}
@@ -86,7 +93,13 @@ export function VoxelCanvas({
           onComponentPointerDown={onComponentPointerDown}
         />
         <ViewportWheelInput onMoveWheel={onMoveWheel} />
-        <CameraRig scene={scene} />
+        <CameraRig
+          enableZoom={!onMoveWheel}
+          focusComponentId={focusComponentId ?? selectedComponentId}
+          focusObjectId={focusObjectId ?? selectedObjectId}
+          focusVoxelId={focusVoxelId ?? selectedVoxelId}
+          scene={scene}
+        />
       </Canvas>
     </div>
   );
@@ -100,6 +113,7 @@ function ViewportWheelInput({ onMoveWheel }: { onMoveWheel?: (move: ViewAxisMove
       return;
     }
 
+    const handleMoveWheel = onMoveWheel;
     const canvas = gl.domElement;
 
     function handleWheel(event: WheelEvent) {
@@ -108,7 +122,7 @@ function ViewportWheelInput({ onMoveWheel }: { onMoveWheel?: (move: ViewAxisMove
       }
 
       event.preventDefault();
-      onMoveWheel(getCameraAxisMove(camera, event.deltaY < 0 ? 1 : -1));
+      handleMoveWheel(getCameraAxisMove(camera, event.deltaY < 0 ? 1 : -1));
     }
 
     canvas.addEventListener("wheel", handleWheel, { passive: false });

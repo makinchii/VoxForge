@@ -13,6 +13,7 @@ function getCenter(min: Vec3, max: Vec3): Vec3 {
 }
 
 type CameraRigProps = {
+  enableZoom?: boolean;
   scene: VoxelScene;
 };
 
@@ -20,7 +21,7 @@ const movementKeys = new Set(["KeyW", "KeyA", "KeyS", "KeyR", "KeyD"]);
 const cameraMoveSpeed = 10;
 const worldUp = new Vector3(0, 1, 0);
 
-export function CameraRig({ scene }: CameraRigProps) {
+export function CameraRig({ enableZoom = true, scene }: CameraRigProps) {
   const { camera } = useThree();
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null);
   const pressedKeys = useRef(new Set<string>());
@@ -121,6 +122,7 @@ export function CameraRig({ scene }: CameraRigProps) {
       makeDefault
       target={target}
       enableDamping
+      enableZoom={enableZoom}
       dampingFactor={0.08}
       minDistance={0.1}
       screenSpacePanning={false}

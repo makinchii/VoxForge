@@ -1,4 +1,7 @@
+"use client";
+
 import Image from "next/image";
+import { useState } from "react";
 import {
   Box,
   Camera,
@@ -25,31 +28,34 @@ type EditorShellProps = {
 const menuItems = ["File", "Edit", "View", "Scene", "Tools", "Assist", "Help"];
 
 type ToolItem = {
+  id: string;
   label: string;
   shortcut: string;
   Icon: LucideIcon;
-  active?: boolean;
+  command?: boolean;
 };
 
 const toolGroups: ToolItem[][] = [
   [
-    { label: "Undo", shortcut: "UN", Icon: Undo2 },
-    { label: "Redo", shortcut: "RE", Icon: Redo2 },
+    { id: "undo", label: "Undo", shortcut: "UN", Icon: Undo2, command: true },
+    { id: "redo", label: "Redo", shortcut: "RE", Icon: Redo2, command: true },
   ],
   [
-    { label: "Select", shortcut: "V", Icon: MousePointer2, active: true },
-    { label: "Move", shortcut: "M", Icon: Move },
-    { label: "Paint", shortcut: "B", Icon: Paintbrush },
-    { label: "Erase", shortcut: "E", Icon: Eraser },
-    { label: "Picker", shortcut: "I", Icon: Pipette },
+    { id: "select", label: "Select", shortcut: "V", Icon: MousePointer2 },
+    { id: "move", label: "Move", shortcut: "M", Icon: Move },
+    { id: "paint", label: "Paint", shortcut: "B", Icon: Paintbrush },
+    { id: "erase", label: "Erase", shortcut: "E", Icon: Eraser },
+    { id: "picker", label: "Picker", shortcut: "I", Icon: Pipette },
   ],
   [
-    { label: "Fill", shortcut: "G", Icon: PaintBucket },
-    { label: "Primitive", shortcut: "P", Icon: Box },
-    { label: "Transform", shortcut: "T", Icon: RotateCw },
-    { label: "Camera", shortcut: "C", Icon: Camera },
+    { id: "fill", label: "Fill", shortcut: "G", Icon: PaintBucket },
+    { id: "primitive", label: "Primitive", shortcut: "P", Icon: Box },
+    { id: "transform", label: "Transform", shortcut: "T", Icon: RotateCw },
+    { id: "camera", label: "Camera", shortcut: "C", Icon: Camera },
   ],
 ];
+
+const toolbarItems = toolGroups.flat();
 
 const assetItems = [
   { label: "House Shell", meta: "tpl_house_simple" },
@@ -60,10 +66,75 @@ const assetItems = [
 
 export function EditorShell({ project }: EditorShellProps) {
   const objectCount = getSceneObjectCount(sampleScene);
-  const activeObject =
+  const defaultObject =
     sampleScene.objects.find((object) => object.objectId === "house_1") ??
     sampleScene.objects[0];
-  const activeComponent = activeObject?.components[0];
+  const [activeToolId, setActiveToolId] = useState("select");
+  const [selectedObjectId, setSelectedObjectId] = useState(
+    defaultObject?.objectId ?? ""
+  );
+  const [selectedComponentId, setSelectedComponentId] = useState(
+    defaultObject?.components[0]?.componentId ?? ""
+  );
+  const [activeMaterialId, setActiveMaterialId] = useState(
+    sampleScene.palette[0]?.materialId ?? ""
+  );
+  const [latestStatusMessage, setLatestStatusMessage] = useState(
+    "Manual workspace ready."
+  );
+  const activeTool =
+    toolbarItems.find((tool) => tool.id === activeToolId) ?? toolbarItems[2];
+  const selectedObject =
+    sampleScene.objects.find((object) => object.objectId === selectedObjectId) ??
+    null;
+  const selectedComponent =
+    selectedObject?.components.find(
+      (component) => component.componentId === selectedComponentId
+    ) ?? null;
+  const activeMaterial =
+    sampleScene.palette.find(
+      (material) => material.materialId === activeMaterialId
+    ) ?? sampleScene.palette[0];
+  const selectionLabel = selectedComponent
+    ? `${selectedObject?.name ?? "Object"} / ${selectedComponent.name}`
+    : selectedObject?.name ?? "No selection";
+
+  function selectTool(tool: ToolItem) {
+    if (tool.command) {
+      setLatestStatusMessage(`${tool.label} is staged for future history support.`);
+      return;
+    }
+
+    setActiveToolId(tool.id);
+    setLatestStatusMessage(`${tool.label} tool selected.`);
+  }
+
+  function selectObject(objectId: string) {
+    const object = sampleScene.objects.find(
+      (currentObject) => currentObject.objectId === objectId
+    );
+
+    setSelectedObjectId(object?.objectId ?? "");
+    setSelectedComponentId(object?.components[0]?.componentId ?? "");
+    setLatestStatusMessage(
+      object ? `${object.name} selected.` : "Scene selection cleared."
+    );
+  }
+
+  function selectComponent(objectId: string, componentId: string) {
+    const object = sampleScene.objects.find(
+      (currentObject) => currentObject.objectId === objectId
+    );
+    const component = object?.components.find(
+      (currentComponent) => currentComponent.componentId === componentId
+    );
+
+    setSelectedObjectId(object?.objectId ?? "");
+    setSelectedComponentId(component?.componentId ?? "");
+    setLatestStatusMessage(
+      component ? `${component.name} component selected.` : "Component selection cleared."
+    );
+  }
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-zinc-950 font-sans text-zinc-100">
@@ -130,21 +201,29 @@ export function EditorShell({ project }: EditorShellProps) {
           <section className="border-b border-white/10 p-2">
             <PanelSectionHeader compact meta="manual" title="Tools" />
             <div className="mt-2 grid grid-cols-5 gap-1.5 max-xl:grid-cols-4">
-              {toolGroups.flat().map(({ Icon, active, label, shortcut }) => (
-                <button
-                  aria-label={label}
-                  className={`group flex h-10 items-center justify-center border text-[10px] font-semibold transition ${
-                    active
-                      ? "border-zinc-100 bg-zinc-100 text-zinc-950"
-                      : "border-white/10 bg-zinc-950 text-zinc-400 hover:border-white/30 hover:bg-white/5 hover:text-zinc-200"
-                  }`}
-                  key={label}
-                  title={`${label} (${shortcut})`}
-                  type="button"
-                >
-                  <Icon aria-hidden="true" className="size-4" />
-                </button>
-              ))}
+              {toolbarItems.map((tool) => {
+                const { Icon, command, id, label, shortcut } = tool;
+                const active = id === activeToolId && !command;
+
+                return (
+                  <button
+                    aria-label={label}
+                    className={`group flex h-10 items-center justify-center border text-[10px] font-semibold transition ${
+                      active
+                        ? "border-zinc-100 bg-zinc-100 text-zinc-950"
+                        : command
+                          ? "border-white/5 bg-zinc-950/60 text-zinc-700 hover:border-white/10 hover:text-zinc-500"
+                          : "border-white/10 bg-zinc-950 text-zinc-400 hover:border-white/30 hover:bg-white/5 hover:text-zinc-200"
+                    }`}
+                    key={label}
+                    onClick={() => selectTool(tool)}
+                    title={`${label} (${shortcut})`}
+                    type="button"
+                  >
+                    <Icon aria-hidden="true" className="size-4" />
+                  </button>
+                );
+              })}
             </div>
           </section>
 
@@ -177,12 +256,21 @@ export function EditorShell({ project }: EditorShellProps) {
               </div>
               <div className="mt-2 grid grid-cols-6 gap-1.5">
                 {sampleScene.palette.slice(0, 12).map((material) => (
-                  <span
+                  <button
                     aria-label={material.name}
-                    className="h-5 border border-white/10"
+                    className={`h-5 border transition ${
+                      material.materialId === activeMaterial?.materialId
+                        ? "border-zinc-100 ring-1 ring-zinc-100"
+                        : "border-white/10 hover:border-white/40"
+                    }`}
                     key={material.materialId}
+                    onClick={() => {
+                      setActiveMaterialId(material.materialId);
+                      setLatestStatusMessage(`${material.name} material selected.`);
+                    }}
                     style={{ backgroundColor: material.color }}
                     title={material.name}
+                    type="button"
                   />
                 ))}
               </div>
@@ -221,12 +309,16 @@ export function EditorShell({ project }: EditorShellProps) {
           <div className="flex h-9 shrink-0 items-center justify-between border-b border-white/10 bg-zinc-950 px-3 text-xs">
             <div className="flex min-w-0 items-center gap-2 text-zinc-500">
               <span className="font-semibold uppercase tracking-[0.12em] text-zinc-300">
-                Select
+                {activeTool?.label ?? "Select"}
               </span>
               <span className="hidden truncate md:inline">Orbit View</span>
               <span className="hidden text-zinc-700 md:inline">|</span>
               <span className="hidden truncate md:inline">
-                {activeObject?.name ?? "Scene"}
+                {selectionLabel}
+              </span>
+              <span className="hidden text-zinc-700 xl:inline">|</span>
+              <span className="hidden truncate xl:inline">
+                {activeMaterial?.name ?? "No material"}
               </span>
             </div>
             <div className="flex items-center gap-1">
@@ -257,39 +349,63 @@ export function EditorShell({ project }: EditorShellProps) {
             <section className="min-h-0 overflow-hidden border border-white/10 bg-zinc-950/45">
               <PanelSectionHeader meta={`${objectCount} objects`} title="Scene" />
               <div className="h-full min-h-0 overflow-auto p-1 pb-10 text-xs">
-                <div className="grid grid-cols-[16px_1fr_auto] items-center gap-2 border border-white/10 bg-zinc-900 px-2 py-1.5 font-medium text-zinc-100">
+                <button
+                  className={`grid w-full grid-cols-[16px_1fr_auto] items-center gap-2 border border-white/10 px-2 py-1.5 text-left font-medium transition ${
+                    selectedObject === null
+                      ? "bg-zinc-100 text-zinc-950"
+                      : "bg-zinc-900 text-zinc-100 hover:bg-white/10"
+                  }`}
+                  onClick={() => {
+                    setSelectedObjectId("");
+                    setSelectedComponentId("");
+                    setLatestStatusMessage("Scene root selected.");
+                  }}
+                  type="button"
+                >
                   <span className="text-zinc-500">▾</span>
                   <span className="truncate">Main Scene</span>
                   <span className="font-mono text-[10px] text-zinc-500">
                     {objectCount}
                   </span>
-                </div>
+                </button>
                 {sampleScene.objects.map((object) => (
                   <div key={object.objectId}>
-                    <div
-                      className={`grid grid-cols-[16px_1fr_auto] items-center gap-2 border-x border-b border-white/10 px-2 py-1.5 ${
-                        object.objectId === activeObject?.objectId
+                    <button
+                      className={`grid w-full grid-cols-[16px_1fr_auto] items-center gap-2 border-x border-b border-white/10 px-2 py-1.5 text-left transition ${
+                        object.objectId === selectedObject?.objectId
                           ? "bg-white/10 text-zinc-100"
                           : "bg-zinc-950/60 text-zinc-400 hover:bg-white/5"
                       }`}
+                      onClick={() => selectObject(object.objectId)}
+                      type="button"
                     >
                       <span className="text-zinc-600">▾</span>
                       <span className="truncate">{object.name}</span>
                       <span className="font-mono text-[10px] text-zinc-500">
                         {object.components.length}
                       </span>
-                    </div>
+                    </button>
                     {object.components.slice(0, 4).map((component) => (
-                      <div
-                        className="grid grid-cols-[24px_1fr_auto] items-center gap-2 border-x border-b border-white/10 bg-zinc-950/35 px-2 py-1.5 text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
+                      <button
+                        className={`grid w-full grid-cols-[24px_1fr_auto] items-center gap-2 border-x border-b border-white/10 px-2 py-1.5 text-left transition ${
+                          component.componentId === selectedComponent?.componentId
+                            ? "bg-zinc-100 text-zinc-950"
+                            : object.objectId === selectedObject?.objectId
+                              ? "bg-white/10 text-zinc-300 hover:bg-white/15"
+                              : "bg-zinc-950/35 text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
+                        }`}
                         key={component.componentId}
+                        onClick={() =>
+                          selectComponent(object.objectId, component.componentId)
+                        }
+                        type="button"
                       >
                         <span />
                         <span className="truncate">{component.name}</span>
                         <span className="font-mono text-[10px]">
                           {component.voxels.length} vox
                         </span>
-                      </div>
+                      </button>
                     ))}
                   </div>
                 ))}
@@ -299,22 +415,39 @@ export function EditorShell({ project }: EditorShellProps) {
             <section className="border border-white/10 bg-zinc-950/45">
               <PanelSectionHeader meta="read-only" title="Inspector" />
               <dl className="divide-y divide-white/10 text-xs">
-                <InspectorRow label="Object" value={activeObject?.name ?? "Scene"} />
+                <InspectorRow label="Object" value={selectedObject?.name ?? "No selection"} />
+                <InspectorRow label="Object ID" value={selectedObject?.objectId ?? "none"} />
                 <InspectorRow
                   label="Component"
-                  value={activeComponent?.name ?? "None"}
+                  value={selectedComponent?.name ?? "None"}
                 />
-                <InspectorRow label="Type" value={activeObject?.type ?? "scene"} />
+                <InspectorRow
+                  label="Component ID"
+                  value={selectedComponent?.componentId ?? "none"}
+                />
+                <InspectorRow label="Type" value={selectedObject?.type ?? "scene"} />
+                <InspectorRow
+                  label="Voxels"
+                  value={selectedComponent?.voxels.length.toString() ?? "n/a"}
+                />
                 <InspectorRow
                   label="Position"
-                  value={activeObject?.transform.position.join(", ") ?? "0, 0, 0"}
+                  value={formatVec3(selectedObject?.transform.position)}
+                />
+                <InspectorRow
+                  label="Material"
+                  value={
+                    activeMaterial
+                      ? `${activeMaterial.name} / ${activeMaterial.materialId}`
+                      : "No material"
+                  }
                 />
               </dl>
             </section>
           </div>
 
           <section className="flex min-h-0 flex-col overflow-hidden border border-white/10 bg-zinc-950/45">
-            <PanelSectionHeader meta="@oi/beta staged" title="AI Proposal" />
+            <PanelSectionHeader meta="future-only" title="AI Proposal / Assist" />
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-3 text-xs">
               <label className="block">
                 <span className="font-semibold uppercase tracking-[0.14em] text-zinc-500">
@@ -330,25 +463,25 @@ export function EditorShell({ project }: EditorShellProps) {
               <div className="border border-white/10 bg-zinc-900/50 p-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="font-semibold uppercase tracking-[0.14em] text-zinc-400">
-                    Plan Preview
+                    Coming next: prompt-to-proposal preview
                   </h3>
                   <span className="font-mono text-[10px] text-zinc-600">
-                    queued
+                    no staged proposal
                   </span>
                 </div>
                 <p className="mt-2 leading-5 text-zinc-500">
-                  No active proposal. Later, Assist will stage scoped scene plans for review before changing the workspace.
+                  AI proposals will stay staged and reviewable before any scene changes. OpenInfer is not connected to this UI yet.
                 </p>
               </div>
 
               <div className="border border-white/10 bg-black/30 p-2.5">
                 <div className="font-semibold uppercase tracking-[0.14em] text-zinc-400">
-                  Proposed Patch
+                  Proposed Patch Placeholder
                 </div>
                 <ul className="mt-2 space-y-1.5 font-mono text-[10px] text-zinc-600">
-                  <li>scope: selected_component_only</li>
-                  <li>base revision: scene rev 001</li>
-                  <li>operations: pending proposal</li>
+                  <li>scope: none</li>
+                  <li>base revision: scene rev {sampleScene.revision}</li>
+                  <li>operations: no staged proposal</li>
                 </ul>
               </div>
 
@@ -373,19 +506,38 @@ export function EditorShell({ project }: EditorShellProps) {
         </aside>
       </main>
 
-      <footer className="grid h-8 shrink-0 grid-cols-[1fr_auto_auto_auto_auto] items-center gap-3 border-t border-black bg-zinc-900 px-3 text-[11px] text-zinc-500 max-md:grid-cols-2">
+      <footer className="grid h-8 shrink-0 grid-cols-[auto_auto_auto_auto_auto_1fr] items-center gap-3 border-t border-black bg-zinc-900 px-3 text-[11px] text-zinc-500 max-lg:grid-cols-[auto_auto_1fr]">
         <span className="truncate">
-          Tool: <strong className="font-semibold text-zinc-300">Select</strong>
+          Mode: <strong className="font-semibold text-zinc-300">Manual</strong>
         </span>
-        <span className="hidden text-zinc-600 md:inline">Rev scene-001</span>
-        <span className="hidden text-zinc-600 md:inline">Workspace folder</span>
-        <span className="hidden text-zinc-600 md:inline">Renderer idle</span>
+        <span className="hidden text-zinc-600 md:inline">
+          Tool:{" "}
+          <strong className="font-semibold text-zinc-300">
+            {activeTool?.label ?? "Select"}
+          </strong>
+        </span>
+        <span className="hidden text-zinc-600 md:inline">Rev {sampleScene.revision}</span>
+        <span className="hidden text-zinc-600 xl:inline">Workspace folder</span>
+        <span className="hidden truncate text-zinc-600 lg:inline">
+          Selection:{" "}
+          <strong className="font-semibold text-zinc-300">{selectionLabel}</strong>
+        </span>
+        <span className="hidden truncate text-zinc-600 xl:inline">
+          Material:{" "}
+          <strong className="font-semibold text-zinc-300">
+            {activeMaterial?.name ?? "None"}
+          </strong>
+        </span>
         <span className="truncate text-right text-zinc-600">
-          Proposal log: no staged changes
+          {latestStatusMessage}
         </span>
       </footer>
     </div>
   );
+}
+
+function formatVec3(value: [number, number, number] | undefined) {
+  return value ? `[${value.join(", ")}]` : "No position";
 }
 
 function SegmentedControl({

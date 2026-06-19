@@ -1,28 +1,62 @@
 # AI Context Packet
 
-The OpenInfer model should eventually receive a scoped VoxForge AI edit request, not direct access to mutate scene state.
+The AI context packet is the compact, scoped request shape VoxForge will eventually send to proposal generation. OpenInfer is the provider, but VoxForge owns the context packet, proposal schema, validation rules, and any future application path.
 
-The request should include:
+The project stores the truth. The model receives compact context. The model returns a non-executable proposal draft. The app validates before anything is previewed as safe, accepted, applied, or recorded.
 
-- User prompt.
-- Mode: `plan` or `build`.
-- Compact scene summary.
-- Selected target detail when available.
+All implementation-facing coordinates must use `Vec3 = [x, y, z]`.
+
+## Request Contents
+
+The packet should include:
+
+- User instruction text.
+- Mode: `plan` or future-only `build`.
+- Manual mode: `manual` or `assist`.
+- Workspace metadata: project id, project name, folder name, active scene path, preview scene path.
+- Compact scene summary with scene revision and world size.
+- Selected target summary and target version when available.
+- Selected target detail only when needed and bounded.
+- Active manual tool id.
+- Active material id.
+- Active layer id when layers exist.
 - Edit scope.
 - Ownership mode.
 - Available actions.
 - Available templates.
-- Project instructions.
+- Project instructions summary.
 - Relevant reference summaries.
-- Constraints such as voxel limits, preservation rules, patch-only output, and raw voxel edit permission.
+- Constraints such as max operations, max voxel changes, preservation rules, proposal-only output, source asset permission, and raw voxel permission.
+
+## Request Exclusions
+
+The packet must not include:
+
+- OpenInfer API keys or environment secrets.
+- Browser local storage keys.
+- Raw reference file contents or `dataUrl` payloads by default.
+- Unrelated workspace data.
+- Full scene voxel data by default.
+- Local operating-system paths beyond conceptual workspace folder paths.
+
+## Model Return Shape
 
 The model should eventually return:
 
-- JSON `scene_patch`.
+- JSON `ai_proposal` with `executable: false`.
 - Summary.
-- Operations using the allowed action set.
-- Safety metadata for scope, destructive changes, and confirmation requirements.
+- Assumptions.
+- Warnings.
+- Non-executable notes.
+- Affected targets.
+- Proposed operations from the allowed operation vocabulary.
+- Required validation checks.
+- Preview metadata for risk, estimated voxel changes, destructive changes, and confirmation requirements.
 
-The app remains responsible for validation, preview, acceptance, rejection, history, and any eventual patch execution. The user owns the workspace.
+Plan Mode previews proposals first. Build Mode remains future-only and must still require app-side validation before mutation. AI never directly mutates the scene.
 
-This pass does not implement live JSON patch generation. This pass only builds OpenInfer route infrastructure and type/documentation groundwork for future structured patch generation.
+The app remains responsible for validation, preview, acceptance, rejection, history, undo, and any eventual patch execution. User edits and accepted AI edits should eventually share the same history and undo system.
+
+Source assets and templates are reusable definitions. Scenes contain placed instances and scene-owned layers. Normal edits should affect selected placed instances, selected components, or active scene layers. Normal edits must not mutate source assets unless the user explicitly enters source-edit mode or chooses to apply changes back to source.
+
+This pass does not implement live JSON patch generation. It only provides type and documentation groundwork for future structured proposal generation.

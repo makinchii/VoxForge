@@ -6,7 +6,7 @@ VoxForge is an AI-assisted voxel editor, not a one-shot generation tool. Voxel e
 
 OpenInfer should be the default AI provider for the hackathon build because its distributed inference engine makes repeated agent workflows more practical and cost-conscious. The product should treat OpenInfer as a visible part of the creative workflow, not as a hidden API call behind a generic prompt box.
 
-OpenInfer powers the AI layer that turns user intent into structured voxel scene patches. The app remains responsible for scene truth, validation, preview, application, history, and undo.
+OpenInfer powers the provider layer that can stream model output for AI-assisted voxel proposals. VoxForge owns the scene truth, context packet, proposal schema, validation, preview, application, history, and undo.
 
 ## 2. Product-Level Integration
 
@@ -25,9 +25,9 @@ First-pass product target:
 
 - Show an OpenInfer connection/model status row in the AI panel.
 - Show model `@oi/beta`.
-- Stream text responses from a server route into the AI panel.
-- Record streamed output in the bottom status/proposal log.
-- Keep patch execution behind hardcoded demo fallbacks until structured patch generation is implemented.
+- Keep `/api/openinfer/text` as a generic provider text stream.
+- Add VoxForge proposal planning later through an app-owned route such as `/api/agent/plan`.
+- Keep patch execution disabled until structured proposal validation and undo integration are implemented.
 
 ## 3. API Facts
 
@@ -39,6 +39,7 @@ First-pass product target:
 - Text input can be a plain string.
 - Vision input can use `input_image` and `input_text` blocks.
 - The app should parse `response.output_text.delta` events and finish on `response.completed`.
+- Implementation-facing coordinates use `Vec3 = [x, y, z]`.
 
 OpenInfer must be called from server routes only. Browser code must never call OpenInfer directly and must never receive the API key.
 
@@ -61,15 +62,15 @@ The `/api/openinfer/*` routes are provider adapters. They should handle OpenInfe
 
 The `/api/agent/*` routes are VoxForge-specific. They should build prompts, summarize scenes, include selection/scope, list available actions/templates, call OpenInfer through the provider layer, parse JSON patches, validate patch shape, and return validated proposals or validation errors.
 
-First-pass route target: implement `/api/openinfer/text` before `/api/openinfer/vision`, `/api/openinfer/models`, `/api/agent/plan`, or `/api/agent/build`. The browser should call VoxForge routes only; it must not call OpenInfer directly. The first pass streams text only, and structured patch generation comes later.
+First-pass route target: keep `/api/openinfer/text` as generic provider infrastructure. The browser should call VoxForge routes only when the UI integration pass is ready; it must not call OpenInfer directly. Structured proposal generation should later use a VoxForge-owned route such as `/api/agent/plan`, but that route is not part of this pass.
 
 Route responsibilities:
 
 - `/api/openinfer/text`: sends text-only requests to OpenInfer and streams output.
 - `/api/openinfer/vision`: sends image/text requests to OpenInfer and streams output.
 - `/api/openinfer/models`: reports configured provider/model status for the UI.
-- `/api/agent/plan`: creates a scoped AI edit request and returns a previewable patch proposal.
-- `/api/agent/build`: creates a scoped AI edit request and applies the patch only if validation passes and the patch is safe/current.
+- `/api/agent/plan`: future route that creates a scoped AI edit request and returns a previewable, non-executable proposal draft.
+- `/api/agent/build`: future-only route that may request faster application but must still require app-side validation, conflict checks, confirmation gates, and undo integration.
 
 ## 5. Core Workflows
 
@@ -125,7 +126,7 @@ OpenInfer should return JSON scene patches using `docs/ai-scene-contract.md`.
 
 The model should not return prose instructions as the primary result. It should return a `scene_patch` object with patch ID, base scene ID, base scene revision, summary, scope, operations, and safety metadata.
 
-The app validates patches before previewing or applying them. Validation should check schema, target existence, target versions, scope boundaries, world bounds, material IDs, template IDs, voxel change limits, destructive operations, raw voxel permissions, and stale revisions.
+The app validates proposals before previewing or applying them. Validation should check schema, operation allowlist, target existence, target versions, scope boundaries, world bounds, material IDs, template IDs, voxel change limits, destructive operations, raw voxel permissions, source asset protection, and stale revisions. AI output alone is never trusted as scene mutation authority.
 
 For large edits, prefer high-level template/component operations. For small detail edits, allow raw voxel operations only when explicitly enabled by the request constraints.
 
@@ -140,7 +141,7 @@ Plan Mode previews patches:
 - User accepts, rejects, or revises.
 - Scene state is not mutated until acceptance.
 
-Build Mode applies valid patches immediately:
+Build Mode is future-only. When implemented, it may request faster application of valid proposals:
 
 - User prompts OpenInfer.
 - OpenInfer streams a patch response.
@@ -149,6 +150,8 @@ Build Mode applies valid patches immediately:
 - The edit is recorded in history and remains undoable.
 
 Both modes require validation. Neither mode allows the AI to bypass the scene contract or mutate the scene directly.
+
+Source assets and templates are reusable definitions. Scenes contain placed instances and scene-owned layers. Normal edits affect selected instances, selected components, or active scene layers, not reusable source assets, unless source-edit mode or Apply to Source is explicit and confirmed.
 
 ## 9. Future MongoDB/AWS Integration
 
@@ -162,7 +165,7 @@ MongoDB can store:
 - `accepted_rejected_proposals`
 - `agent_memory_summaries`
 
-Stored records should include prompts, patches, scene revisions, model info, accepted/rejected status, validation results, and compact agent memory summaries.
+Stored records should include prompts, patches, scene revisions, model info, accepted/rejected status, validation results, and compact agent memory summaries. User edits and accepted AI edits should eventually share the same history and undo model.
 
 AWS/S3 can store:
 

@@ -15,10 +15,10 @@
 - The client should call VoxForge's own route, not OpenInfer directly.
 - Stream response chunks from the server route to the client.
 - The first pass route streams text only from `/api/openinfer/text`.
-- Structured JSON patch generation comes later through the AI scene contract.
-- Treat the first route as visible product infrastructure: the AI panel should show provider status, model `@oi/beta`, streaming state, output text, and errors.
-- The first pass should connect the AI panel to a server-side streaming text route, even if structured patch generation uses hardcoded fallback patches.
-- Live OpenInfer output should be accumulated from streamed text and displayed in the AI panel.
+- `/api/openinfer/text` remains a generic provider text stream.
+- VoxForge owns the proposal schema, context packet, validation rules, and future application path.
+- Structured proposal generation should later happen through a VoxForge agent route such as `/api/agent/plan`, not in this pass.
+- Do not connect the UI to OpenInfer until the manual editor state and AI/manual contract are stable.
 
 ## Initial Request Intent
 
@@ -28,6 +28,19 @@ The first prompt flow should support simple proposal-style output, such as:
 - Suggest scene changes.
 - Return a human-readable proposal for the bottom/right panel log.
 - Later return a JSON patch following `docs/ai-scene-contract.md`.
+
+Future proposal flow:
+
+- The project stores the truth.
+- OpenInfer receives compact scene context, selected target detail, scope, ownership mode, available actions, available templates, and constraints.
+- Coordinates use `Vec3 = [x, y, z]`.
+- OpenInfer returns a proposal draft with `executable: false`.
+- The app validates before previewing or applying anything.
+- Plan Mode previews proposals first.
+- Build Mode is future-only and still requires app-side validation.
+- AI never directly mutates the scene.
+- Source assets/templates are reusable definitions; scenes contain placed instances.
+- Normal edits affect selected instances/components or active scene layers, not source assets.
 
 ## Security Rules
 
@@ -41,3 +54,5 @@ The first prompt flow should support simple proposal-style output, such as:
 - Do not implement auth-gated usage yet.
 - Do not implement billing, rate limiting, prompt history storage, or analytics yet.
 - Do not execute AI scene mutations automatically yet.
+- Do not add `/api/agent/plan` yet.
+- Do not add patch execution or scene mutation yet.

@@ -1,16 +1,17 @@
-import type { TemplateId } from "@/core/templates/templateTypes";
+import type { TemplateId } from "../templates/templateTypes.ts";
 import {
   createGroundPatchObject,
   createSimpleHouseObject,
   createSmallOakTreeObject,
   createSmallPondObject,
-} from "@/core/templates/basicTemplates";
-import type { Bounds, Transform, Vec3, Voxel, VoxelComponent, VoxelObject, VoxelScene } from "@/core/scene/sceneTypes";
+} from "../templates/basicTemplates.ts";
+import type { Bounds, Transform, Vec3, Voxel, VoxelComponent, VoxelObject, VoxelScene } from "./sceneTypes.ts";
 
 type InsertTemplateOptions = {
   templateId: TemplateId;
   objectId?: string;
   name?: string;
+  parentObjectId?: string | null;
   position?: Vec3;
 };
 
@@ -22,6 +23,13 @@ type SceneEditResult = {
 type SceneVoxelEditResult = {
   scene: VoxelScene;
   voxelId: string | null;
+};
+
+type InsertEmptyObjectOptions = {
+  name?: string;
+  objectId?: string;
+  parentObjectId?: string | null;
+  position?: Vec3;
 };
 
 const templateFactories = {
@@ -47,6 +55,7 @@ export function insertTemplateObject(scene: VoxelScene, options: InsertTemplateO
       },
     }),
     objectId,
+    options.parentObjectId ?? undefined,
   );
 
   return {
@@ -57,6 +66,52 @@ export function insertTemplateObject(scene: VoxelScene, options: InsertTemplateO
       objects: [...scene.objects, object],
     },
   };
+}
+
+export function insertEmptySceneObject(scene: VoxelScene, options: InsertEmptyObjectOptions = {}): SceneEditResult {
+  const objectId = options.objectId ?? createUniqueObjectId(scene, "object");
+  const object: VoxelObject = {
+    objectId,
+    parentObjectId: options.parentObjectId ?? undefined,
+    name: options.name ?? objectNameFromId(objectId),
+    type: "scene.object",
+    version: 1,
+    transform: {
+      position: options.position ?? [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+    },
+    components: [],
+  };
+
+  return {
+    object,
+    scene: {
+      ...scene,
+      revision: scene.revision + 1,
+      objects: [...scene.objects, object],
+    },
+  };
+}
+
+export function renameSceneObject(scene: VoxelScene, objectId: string, name: string): VoxelScene {
+  const nextName = name.trim();
+
+  if (!nextName) {
+    return scene;
+  }
+
+  let changed = false;
+  const objects = scene.objects.map((object) => {
+    if (object.objectId !== objectId || object.name === nextName) {
+      return object;
+    }
+
+    changed = true;
+    return { ...object, name: nextName, version: object.version + 1 };
+  });
+
+  return changed ? { ...scene, objects, revision: scene.revision + 1 } : scene;
 }
 
 export function duplicateSceneObject(scene: VoxelScene, objectId: string): SceneEditResult {
@@ -95,10 +150,58 @@ export function removeSceneObject(scene: VoxelScene, objectId: string): VoxelSce
     return scene;
   }
 
+  const removedObjectIds = getDescendantObjectIds(scene, objectId);
+  removedObjectIds.add(objectId);
+
   return {
     ...scene,
     revision: scene.revision + 1,
-    objects: scene.objects.filter((object) => object.objectId !== objectId),
+    objects: scene.objects.filter((object) => !removedObjectIds.has(object.objectId)),
+  };
+}
+
+export function reparentSceneObject(
+  scene: VoxelScene,
+  objectId: string,
+  parentObjectId: string | null,
+): VoxelScene {
+  if (objectId === parentObjectId) {
+    return scene;
+  }
+
+  const object = scene.objects.find((currentObject) => currentObject.objectId === objectId);
+
+  if (!object) {
+    return scene;
+  }
+
+  if (parentObjectId && !scene.objects.some((currentObject) => currentObject.objectId === parentObjectId)) {
+    return scene;
+  }
+
+  if (parentObjectId && getDescendantObjectIds(scene, objectId).has(parentObjectId)) {
+    return scene;
+  }
+
+  if ((object.parentObjectId ?? null) === parentObjectId) {
+    return scene;
+  }
+
+  return {
+    ...scene,
+    revision: scene.revision + 1,
+    objects: scene.objects.map((currentObject) => {
+      if (currentObject.objectId !== objectId) {
+        return currentObject;
+      }
+
+      const rootObject = { ...currentObject, version: currentObject.version + 1 };
+      delete rootObject.parentObjectId;
+
+      return parentObjectId
+        ? { ...currentObject, parentObjectId, version: currentObject.version + 1 }
+        : rootObject;
+    }),
   };
 }
 
@@ -152,6 +255,67 @@ export function insertSceneVoxel(
   });
 
   return { scene: nextScene, voxelId: nextScene === scene ? null : insertedVoxelId };
+}
+
+export function insertSceneVoxelInObject(
+  scene: VoxelScene,
+  objectId: string,
+  position: Vec3,
+  materialId: string,
+): SceneVoxelEditResult {
+  if (!scene.palette.some((material) => material.materialId === materialId)) {
+    return { scene, voxelId: null };
+  }
+
+  const object = scene.objects.find((currentObject) => currentObject.objectId === objectId);
+
+  if (!object) {
+    return { scene, voxelId: null };
+  }
+
+  const componentId = object.components[0]?.componentId ?? `${object.objectId}_voxels`;
+  let insertedVoxelId: string | null = null;
+  let changed = false;
+  const objects = scene.objects.map((currentObject) => {
+    if (currentObject.objectId !== objectId) {
+      return currentObject;
+    }
+
+    const component = currentObject.components[0] ?? createEmptyVoxelComponent(componentId);
+
+    if (component.voxels.some((voxel) => sameVec3(voxel.position, position))) {
+      return currentObject;
+    }
+
+    insertedVoxelId = createUniqueVoxelId(component, `${component.componentId}_voxel_${position.join("_")}`);
+    const voxels = [
+      ...component.voxels,
+      {
+        voxelId: insertedVoxelId,
+        position,
+        materialId,
+      },
+    ];
+    const nextComponent: VoxelComponent = {
+      ...component,
+      bounds: getVoxelBounds(voxels),
+      version: component.version + 1,
+      voxels,
+    };
+
+    changed = true;
+    return {
+      ...currentObject,
+      components: currentObject.components.length > 0
+        ? currentObject.components.map((currentComponent, index) => index === 0 ? nextComponent : currentComponent)
+        : [nextComponent],
+      version: currentObject.version + 1,
+    };
+  });
+
+  return changed
+    ? { scene: { ...scene, objects, revision: scene.revision + 1 }, voxelId: insertedVoxelId }
+    : { scene, voxelId: null };
 }
 
 export function moveSceneVoxel(
@@ -328,10 +492,11 @@ function updateSceneComponent(
   return changed ? { ...scene, revision: scene.revision + 1, objects } : scene;
 }
 
-function rewriteObjectIds(object: VoxelObject, objectId: string): VoxelObject {
+function rewriteObjectIds(object: VoxelObject, objectId: string, parentObjectId?: string): VoxelObject {
   return {
     ...object,
     objectId,
+    parentObjectId,
     components: object.components.map((component) => ({
       ...component,
       componentId: `${objectId}_${component.type.replaceAll(".", "_")}`,
@@ -342,6 +507,30 @@ function rewriteObjectIds(object: VoxelObject, objectId: string): VoxelObject {
       })),
     })),
   };
+}
+
+function getDescendantObjectIds(scene: VoxelScene, objectId: string): Set<string> {
+  const descendants = new Set<string>();
+  const pendingObjectIds = [objectId];
+
+  while (pendingObjectIds.length > 0) {
+    const currentObjectId = pendingObjectIds.pop();
+
+    if (!currentObjectId) {
+      continue;
+    }
+
+    for (const object of scene.objects) {
+      if (object.parentObjectId !== currentObjectId || descendants.has(object.objectId)) {
+        continue;
+      }
+
+      descendants.add(object.objectId);
+      pendingObjectIds.push(object.objectId);
+    }
+  }
+
+  return descendants;
 }
 
 function createUniqueObjectId(scene: VoxelScene, baseId: string): string {
@@ -385,6 +574,17 @@ function getVoxelBounds(voxels: Voxel[]): Bounds {
   };
 }
 
+function createEmptyVoxelComponent(componentId: string): VoxelComponent {
+  return {
+    componentId,
+    name: "Voxels",
+    type: "object.voxels",
+    version: 0,
+    bounds: { min: [0, 0, 0], max: [0, 0, 0] },
+    voxels: [],
+  };
+}
+
 function nextInsertPosition(scene: VoxelScene): Vec3 {
   const offset = scene.objects.length % 6;
   return [4 + offset * 3, 0, 4 + offset * 2];
@@ -400,6 +600,11 @@ function sameVec3(left: Vec3, right: Vec3): boolean {
 
 function objectIdPrefix(templateId: TemplateId): string {
   return templateId.replace(/^tpl_/, "");
+}
+
+function objectNameFromId(objectId: string): string {
+  const suffix = objectId.match(/_(\d+)$/)?.[1];
+  return suffix ? `Object ${suffix}` : "Object";
 }
 
 function templateName(templateId: TemplateId): string {

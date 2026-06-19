@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useState } from "react";
+import { useState, type DragEvent } from "react";
 import {
   Box,
   Camera,
@@ -20,7 +20,24 @@ import {
 } from "lucide-react";
 import { VoxelCanvas, type ViewAxisMove, type VoxelHoverPreview, type VoxelPointerHit } from "@/components/editor/VoxelCanvas";
 import { defaultMaterials } from "@/core/materials/defaultMaterials";
+import type { AiPlanResponse } from "@/core/ai/planRouteTypes";
 import type { VoxForgeProjectMetadata } from "@/core/project/types";
+import {
+  appendContextTarget,
+  buildPromptContextText,
+  createComponentContextTarget,
+  createObjectContextTarget,
+  createReferenceContextTarget,
+  createSceneContextTarget,
+  getContextTargetKey,
+  type AiPromptContextTarget,
+} from "@/core/ai/aiPromptContext";
+import {
+  buildPromptAttachmentText,
+  formatFileSize,
+  getReferenceKind,
+  type ReferenceAsset,
+} from "@/core/references/referenceAssets";
 import {
   insertEmptySceneObject,
   insertSceneVoxel,
@@ -116,6 +133,7 @@ const colorDialogPresets = ["#ffffff", "#000000", "#7f7f7f", ...extraPaletteColo
 const emptyPaletteSlotCount = 160;
 
 const transformToolRotation: [number, number, number] = [0, Math.PI / 2, 0];
+const aiContextDragType = "application/x-voxforge-ai-context";
 
 type EditScope = "vox" | "object";
 
@@ -149,6 +167,7 @@ type EditorHistorySnapshot = {
 type LocalProjectWorkspace = EditorHistorySnapshot & {
   displayMode: "lit" | "solid";
   projectId: string;
+  references?: ReferenceAsset[];
   savedAt: string;
   showBounds: boolean;
   showGrid: boolean;
@@ -159,6 +178,8 @@ type LocalProjectWorkspace = EditorHistorySnapshot & {
 const historyLimit = 60;
 
 type RightPanelId = "scene" | "inspector" | "ai";
+
+type WorkspaceTab = "materials" | "references" | "scene";
 
 type AiStreamState = "idle" | "connecting" | "streaming" | "complete" | "error";
 
@@ -188,6 +209,7 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
   const [paletteSlots, setPaletteSlots] = useState(initialWorkspace.paletteSlots);
   const [paletteDialogDraft, setPaletteDialogDraft] = useState("#ffffff");
   const [paletteDialogSlotId, setPaletteDialogSlotId] = useState<string | null>(null);
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<WorkspaceTab>("scene");
   const [editScope, setEditScope] = useState<EditScope>("vox");
   const [hoveredVoxelHit, setHoveredVoxelHit] = useState<VoxelPointerHit | null>(null);
   const [undoStack, setUndoStack] = useState<EditorHistorySnapshot[]>([]);
@@ -203,6 +225,9 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [collapsedPanels, setCollapsedPanels] = useState<RightPanelId[]>([]);
   const [aiPrompt, setAiPrompt] = useState("");
+  const [references, setReferences] = useState<ReferenceAsset[]>(initialWorkspace.references ?? []);
+  const [aiAttachments, setAiAttachments] = useState<ReferenceAsset[]>([]);
+  const [aiContextTargets, setAiContextTargets] = useState<AiPromptContextTarget[]>([]);
   const [aiOutput, setAiOutput] = useState("");
   const [aiError, setAiError] = useState("");
   const [aiStreamState, setAiStreamState] = useState<AiStreamState>("idle");
@@ -271,6 +296,7 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
       ...getEditorSnapshot(),
       displayMode,
       projectId: project.projectId,
+      references,
       savedAt,
       showBounds,
       showGrid,
@@ -487,7 +513,15 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
   }
 
   async function submitAiPrompt() {
-    const prompt = aiPrompt.trim();
+    const attachmentText = buildPromptAttachmentText(aiAttachments);
+    const contextText = buildPromptContextText(aiContextTargets);
+    const prompt = [
+      aiPrompt.trim(),
+      contextText ? `Dropped VoxForge context targets:\n${contextText}` : "",
+      attachmentText ? `Attached reference files:\n${attachmentText}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
 
     if (!prompt) {
       setAiError("Enter a prompt before calling OpenInfer.");
@@ -500,6 +534,7 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
     setAiOutput("");
     setAiStreamState("connecting");
     setLatestStatusMessage("Connecting to OpenInfer through VoxForge server route.");
+    const aiSelectionContext = getAiSelectionContext(aiContextTargets, scene);
 
     try {
       const response = await fetch("/api/agent/plan", {
@@ -558,7 +593,7 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
                 })),
               })),
             },
-            selection: selectedComponent
+            selection: aiSelectionContext ?? (selectedComponent
               ? {
                   selection: {
                     componentId: selectedComponent.componentId,
@@ -572,7 +607,7 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
                     selection: { objectId: selectedObject.objectId, type: "object" },
                     targetVersion: selectedObject.version,
                   }
-                : { selection: { type: "scene" } },
+                : { selection: { type: "scene" } }),
             availableActions: [
               { type: "createObject" },
               { type: "setComponentMaterial" },
@@ -606,20 +641,14 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
       setAiStreamState("streaming");
       setLatestStatusMessage("OpenInfer proposal response received.");
 
-      const planResponse = (await response.json()) as {
-        message?: string;
-        rawModelText?: string;
-        proposal?: { summary?: string; warnings?: string[]; nonExecutableNotes?: string[] };
-      };
-      const output = planResponse.rawModelText || [
-        planResponse.proposal?.summary,
-        ...(planResponse.proposal?.warnings ?? []),
-        ...(planResponse.proposal?.nonExecutableNotes ?? []),
-      ].filter(Boolean).join("\n");
+      const planResponse = (await response.json()) as AiPlanResponse;
+      const output = formatAiPlanResponse(planResponse);
 
       setAiOutput(output || planResponse.message || "No proposal text returned.");
 
       setAiStreamState("complete");
+      setAiAttachments([]);
+      setAiContextTargets([]);
       setLatestStatusMessage("OpenInfer response complete. No scene changes were applied.");
     } catch (error) {
       const message = error instanceof Error ? error.message : "OpenInfer request failed.";
@@ -633,7 +662,102 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
     setAiError("");
     setAiOutput("");
     setAiStreamState("idle");
+    setAiAttachments([]);
+    setAiContextTargets([]);
     setLatestStatusMessage("AI output cleared.");
+  }
+
+  async function uploadReferenceFiles(files: FileList | File[], target: "ai" | "references") {
+    const nextReferences = await Promise.all(Array.from(files).map(readReferenceFile));
+
+    if (nextReferences.length === 0) {
+      return;
+    }
+
+    if (target === "ai") {
+      setAiAttachments((currentAttachments) => [...currentAttachments, ...nextReferences]);
+      setLatestStatusMessage(`${nextReferences.length} file${nextReferences.length === 1 ? "" : "s"} attached to AI prompt.`);
+      return;
+    }
+
+    setReferences((currentReferences) => [...nextReferences, ...currentReferences]);
+    setLatestStatusMessage(`${nextReferences.length} reference${nextReferences.length === 1 ? "" : "s"} uploaded.`);
+  }
+
+  async function uploadDroppedReferences(dataTransfer: DataTransfer, target: "ai" | "references") {
+    if (dataTransfer.files.length > 0) {
+      await uploadReferenceFiles(dataTransfer.files, target);
+      return;
+    }
+
+    const url = getDroppedImageUrl(dataTransfer);
+
+    if (!url) {
+      setLatestStatusMessage("Drop image files or image URLs here.");
+      return;
+    }
+
+    const asset = createImageUrlReference(url);
+
+    if (target === "ai") {
+      setAiAttachments((currentAttachments) => [...currentAttachments, asset]);
+      setLatestStatusMessage("Image URL attached to AI prompt.");
+      return;
+    }
+
+    setReferences((currentReferences) => [asset, ...currentReferences]);
+    setLatestStatusMessage("Image URL added to references.");
+  }
+
+  function handleReferenceDrop(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    void uploadDroppedReferences(event.dataTransfer, "references");
+  }
+
+  function handleAiDrop(event: DragEvent<HTMLElement>) {
+    event.preventDefault();
+    const contextPayload = event.dataTransfer.getData(aiContextDragType);
+
+    if (contextPayload) {
+      const target = parseAiContextTarget(contextPayload);
+
+      if (target) {
+        setAiContextTargets((currentTargets) => appendContextTarget(currentTargets, target));
+        setLatestStatusMessage(`${getAiContextLabel(target)} added to AI context.`);
+      }
+
+      return;
+    }
+
+    void uploadDroppedReferences(event.dataTransfer, "ai");
+  }
+
+  function clearAiContextTarget(target: AiPromptContextTarget) {
+    const key = getContextTargetKey(target);
+    setAiContextTargets((currentTargets) =>
+      currentTargets.filter((currentTarget) => getContextTargetKey(currentTarget) !== key)
+    );
+  }
+
+  function deleteReference(referenceId: string) {
+    setReferences((currentReferences) =>
+      currentReferences.filter((reference) => reference.id !== referenceId)
+    );
+    setAiAttachments((currentAttachments) =>
+      currentAttachments.filter((attachment) => attachment.id !== referenceId)
+    );
+    setAiContextTargets((currentTargets) =>
+      currentTargets.filter(
+        (target) => target.type !== "reference" || target.referenceId !== referenceId
+      )
+    );
+    setLatestStatusMessage("Reference deleted.");
+  }
+
+  function dragAiContext(event: DragEvent<HTMLElement>, target: AiPromptContextTarget) {
+    event.dataTransfer.effectAllowed = "copyMove";
+    event.dataTransfer.setData(aiContextDragType, JSON.stringify(target));
+    event.dataTransfer.setData("text/plain", getAiContextLabel(target));
   }
 
   function createEmptyObject(position?: [number, number, number], parentObjectId: string | null = selectedObject?.objectId ?? null) {
@@ -1165,10 +1289,15 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
           onDragStart={(event) => {
             event.dataTransfer.effectAllowed = "move";
             event.dataTransfer.setData("text/plain", object.objectId);
+            event.dataTransfer.setData(aiContextDragType, JSON.stringify(createObjectContextTarget(object)));
             setDraggedObjectId(object.objectId);
           }}
           onDrop={(event) => {
             event.preventDefault();
+            if (event.dataTransfer.getData(aiContextDragType) && !draggedObjectId) {
+              return;
+            }
+
             const droppedObjectId = event.dataTransfer.getData("text/plain") || draggedObjectId;
             setDraggedObjectId(null);
 
@@ -1242,6 +1371,8 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
                   : "bg-zinc-950/35 text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
             } ${hidden ? "opacity-45" : "opacity-100"}`}
             key={component.componentId}
+            draggable
+            onDragStart={(event) => dragAiContext(event, createComponentContextTarget(object, component))}
             onClick={() => selectComponent(object.objectId, component.componentId)}
             style={{ paddingLeft: `${30 + depth * 14}px` }}
             type="button"
@@ -1335,7 +1466,7 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
         </div>
       </header>
 
-      <main className="grid min-h-0 flex-1 grid-cols-[248px_minmax(0,1fr)_330px] gap-2 overflow-hidden bg-zinc-950 p-2 max-xl:grid-cols-[220px_minmax(0,1fr)_310px] max-lg:grid-cols-[220px_minmax(0,1fr)]">
+      <main className="grid min-h-0 flex-1 grid-cols-[248px_minmax(0,1fr)_330px_330px] gap-2 overflow-hidden bg-zinc-950 p-2 max-2xl:grid-cols-[220px_minmax(0,1fr)_310px_310px] max-xl:grid-cols-[200px_minmax(0,1fr)_290px_290px] max-lg:grid-cols-[220px_minmax(0,1fr)]">
         <aside className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden border border-white/10 bg-zinc-900/80 shadow-2xl shadow-black/25">
           <section className="border-b border-white/10 p-2">
             <div className="mt-2 grid grid-cols-5 gap-1.5 max-xl:grid-cols-4">
@@ -1413,22 +1544,22 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
         <section className="flex min-h-0 flex-col border border-white/10 bg-black">
           <div className="flex h-9 shrink-0 items-center justify-between border-b border-white/10 bg-zinc-900/90 px-2">
             <div className="flex h-full items-end gap-1 text-xs">
-              <button
-                className="h-7 border border-b-0 border-white/10 bg-black px-3 font-medium text-zinc-100"
-                type="button"
-              >
-                Main Scene
-              </button>
-              {[
-                "Materials",
-                "References",
-              ].map((item) => (
+              {([
+                ["scene", "Main Scene"],
+                ["materials", "Materials"],
+                ["references", "References"],
+              ] as const).map(([tabId, label]) => (
                 <button
-                  className="h-7 border border-white/10 bg-zinc-950/45 px-3 text-zinc-500 transition hover:bg-white/5 hover:text-zinc-300"
-                  key={item}
+                  className={`h-7 border px-3 transition ${
+                    activeWorkspaceTab === tabId
+                      ? "border-b-0 border-white/10 bg-black font-medium text-zinc-100"
+                      : "border-white/10 bg-zinc-950/45 text-zinc-500 hover:bg-white/5 hover:text-zinc-300"
+                  }`}
+                  key={tabId}
+                  onClick={() => setActiveWorkspaceTab(tabId)}
                   type="button"
                 >
-                  {item}
+                  {label}
                 </button>
               ))}
             </div>
@@ -1438,6 +1569,7 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
               Snap 1 voxel
             </div>
           </div>
+          {activeWorkspaceTab === "scene" ? (
           <div className="flex h-9 shrink-0 items-center justify-between border-b border-white/10 bg-zinc-950 px-3 text-xs">
             <div className="flex items-center gap-1">
               <span className="mr-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-zinc-600">
@@ -1513,6 +1645,8 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
               </button>
             </div>
           </div>
+          ) : null}
+          {activeWorkspaceTab === "scene" ? (
           <div className="relative min-h-0 flex-1 bg-[#090c11]">
             <div className="absolute inset-0 h-full min-h-0 w-full">
               <VoxelCanvas
@@ -1533,7 +1667,183 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
               />
             </div>
           </div>
+          ) : activeWorkspaceTab === "references" ? (
+          <div
+            className="min-h-0 flex-1 overflow-auto bg-[#090c11] p-4"
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={handleReferenceDrop}
+          >
+            <div className="mb-4 border border-dashed border-white/15 bg-zinc-950/70 p-5 text-xs">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-300">
+                References
+              </div>
+              <p className="mt-2 max-w-2xl leading-5 text-zinc-500">
+                Drag files into this workspace to add them as local project references. Images preview here; text files can also be attached to AI prompts by dropping them onto the AI text area.
+              </p>
+            </div>
+            {references.length === 0 ? (
+              <div className="flex h-56 items-center justify-center border border-white/10 bg-black/30 text-center text-xs text-zinc-600">
+                Drop reference files here.
+              </div>
+            ) : (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3">
+                {references.map((asset) => (
+                  <div
+                    className="group relative min-h-36 overflow-hidden border border-white/10 bg-zinc-950/80"
+                    draggable
+                    key={asset.id}
+                    onDragStart={(event) => dragAiContext(event, createReferenceContextTarget(asset))}
+                    title="Drag into AI prompt context"
+                  >
+                    <button
+                      aria-label={`Delete ${asset.name}`}
+                      className="absolute right-1.5 top-1.5 z-10 border border-red-300/30 bg-red-950/80 px-1.5 py-1 text-[10px] font-semibold uppercase tracking-[0.08em] text-red-100 opacity-0 shadow-lg shadow-black/40 transition hover:bg-red-500 hover:text-white group-hover:opacity-100"
+                      draggable={false}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        deleteReference(asset.id);
+                      }}
+                      onDragStart={(event) => event.preventDefault()}
+                      type="button"
+                    >
+                      Del
+                    </button>
+                    <div className="flex h-24 items-center justify-center border-b border-white/10 bg-black/35">
+                      {asset.kind === "image" && asset.dataUrl ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img alt="" className="h-full w-full object-cover" src={asset.dataUrl} />
+                      ) : (
+                        <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-zinc-600">
+                          {asset.kind}
+                        </span>
+                      )}
+                    </div>
+                    <div className="space-y-1 p-2 text-xs">
+                      <div className="truncate font-semibold text-zinc-200" title={asset.name}>
+                        {asset.name}
+                      </div>
+                      <div className="font-mono text-[10px] uppercase tracking-[0.08em] text-zinc-600">
+                        {asset.kind} / {formatFileSize(asset.size)}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          ) : (
+          <div className="flex min-h-0 flex-1 items-center justify-center bg-[#090c11] text-xs text-zinc-600">
+            Materials workspace placeholder.
+          </div>
+          )}
         </section>
+
+        <aside className="flex min-h-0 flex-col overflow-hidden border border-white/10 bg-zinc-900/80 p-2 shadow-2xl shadow-black/25 max-lg:hidden">
+          <section className={`${aiPanelCollapsed ? "shrink-0" : "min-h-0 flex-1"} flex flex-col overflow-hidden border border-white/10 bg-zinc-950/45`}>
+            <PanelSectionHeader
+              collapsed={aiPanelCollapsed}
+              meta={aiStreamState === "streaming" ? "streaming" : "server-side"}
+              onToggle={() => togglePanel("ai")}
+              title="AI Assistance"
+            />
+            {aiPanelCollapsed ? null : (
+            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-3 text-xs">
+              <div className="flex min-h-0 flex-1 flex-col border border-white/10 bg-black/30 p-3 text-zinc-500">
+                <span
+                  className={`mb-2 font-mono text-[10px] uppercase tracking-[0.1em] ${
+                    aiStreamState === "error"
+                      ? "text-red-300"
+                      : aiStreamState === "streaming" || aiStreamState === "connecting"
+                        ? "text-amber-300"
+                        : aiStreamState === "complete"
+                          ? "text-emerald-300"
+                          : "text-zinc-600"
+                  }`}
+                >
+                  {aiStreamState}
+                </span>
+                <div className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-5 text-zinc-300">
+                  {aiError ? (
+                    <span className="text-red-300">{aiError}</span>
+                  ) : aiOutput ? (
+                    aiOutput
+                  ) : (
+                    <div className="space-y-2 pt-1" aria-hidden="true">
+                      <div className="h-2 w-4/5 bg-zinc-800" />
+                      <div className="h-2 w-2/3 bg-zinc-800" />
+                      <div className="h-2 w-3/4 bg-zinc-800" />
+                    </div>
+                  )}
+                  {aiStreamState === "connecting" || aiStreamState === "streaming" ? (
+                    <span className="text-amber-300">▌</span>
+                  ) : null}
+                </div>
+              </div>
+
+              <label
+                className="block shrink-0"
+                onDragOver={(event) => event.preventDefault()}
+                onDrop={handleAiDrop}
+              >
+                <textarea
+                  className="min-h-20 w-full resize-none border border-white/10 bg-black/45 p-2.5 leading-5 text-zinc-200 outline-none placeholder:text-zinc-600 disabled:text-zinc-600"
+                  disabled={aiStreamState === "connecting" || aiStreamState === "streaming"}
+                  onChange={(event) => setAiPrompt(event.target.value)}
+                  placeholder="Describe a scoped scene change..."
+                  value={aiPrompt}
+                />
+                {aiContextTargets.length > 0 ? (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {aiContextTargets.map((target) => (
+                      <button
+                        className="max-w-full truncate border border-sky-400/20 bg-sky-500/10 px-1.5 py-1 font-mono text-[10px] text-sky-200"
+                        key={getContextTargetKey(target)}
+                        onClick={() => clearAiContextTarget(target)}
+                        title="Remove AI context target"
+                        type="button"
+                      >
+                        {getAiContextLabel(target)} x
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                {aiAttachments.length > 0 ? (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {aiAttachments.map((asset) => (
+                      <span
+                        className="max-w-full truncate border border-white/10 bg-black/40 px-1.5 py-1 font-mono text-[10px] text-zinc-500"
+                        key={asset.id}
+                        title={asset.name}
+                      >
+                        {asset.name}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+              </label>
+
+              <div className="grid shrink-0 grid-cols-2 gap-2">
+                <button
+                  className="border border-zinc-100 bg-zinc-100 px-3 py-2 font-semibold text-zinc-950 transition hover:bg-white disabled:border-white/10 disabled:bg-zinc-900 disabled:text-zinc-600"
+                  disabled={aiStreamState === "connecting" || aiStreamState === "streaming"}
+                  onClick={submitAiPrompt}
+                  type="button"
+                >
+                  Send
+                </button>
+                <button
+                  className="border border-white/10 bg-zinc-900 px-3 py-2 font-semibold text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200 disabled:text-zinc-700"
+                  disabled={aiStreamState === "connecting" || aiStreamState === "streaming"}
+                  onClick={clearAiOutput}
+                  type="button"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+            )}
+          </section>
+        </aside>
 
         <aside className="flex min-h-0 flex-col gap-2 overflow-hidden border border-white/10 bg-zinc-900/80 p-2 shadow-2xl shadow-black/25 max-lg:hidden">
             <section className={`${scenePanelCollapsed ? "shrink-0" : "min-h-0 flex-[1.25]"} overflow-hidden border border-white/10 bg-zinc-950/45`}>
@@ -1572,9 +1882,15 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
                       ? "bg-zinc-100 text-zinc-950"
                       : "bg-zinc-900 text-zinc-100 hover:bg-white/10"
                   }`}
+                  draggable
                   onDragOver={(event) => event.preventDefault()}
+                  onDragStart={(event) => dragAiContext(event, createSceneContextTarget(scene))}
                   onDrop={(event) => {
                     event.preventDefault();
+                    if (event.dataTransfer.getData(aiContextDragType) && !draggedObjectId) {
+                      return;
+                    }
+
                     const droppedObjectId = event.dataTransfer.getData("text/plain") || draggedObjectId;
                     setDraggedObjectId(null);
 
@@ -1646,79 +1962,6 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
               </dl>
               )}
             </section>
-
-          <section className={`${aiPanelCollapsed ? "shrink-0" : "min-h-0 flex-1"} flex flex-col overflow-hidden border border-white/10 bg-zinc-950/45`}>
-            <PanelSectionHeader
-              collapsed={aiPanelCollapsed}
-              meta={aiStreamState === "streaming" ? "streaming" : "server-side"}
-              onToggle={() => togglePanel("ai")}
-              title="AI Assistance"
-            />
-            {aiPanelCollapsed ? null : (
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-3 text-xs">
-              <div className="flex min-h-0 flex-1 flex-col border border-white/10 bg-black/30 p-3 text-zinc-500">
-                <span
-                  className={`mb-2 font-mono text-[10px] uppercase tracking-[0.1em] ${
-                    aiStreamState === "error"
-                      ? "text-red-300"
-                      : aiStreamState === "streaming" || aiStreamState === "connecting"
-                        ? "text-amber-300"
-                        : aiStreamState === "complete"
-                          ? "text-emerald-300"
-                          : "text-zinc-600"
-                  }`}
-                >
-                  {aiStreamState}
-                </span>
-                <div className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-5 text-zinc-300">
-                  {aiError ? (
-                    <span className="text-red-300">{aiError}</span>
-                  ) : aiOutput ? (
-                    aiOutput
-                  ) : (
-                    <div className="space-y-2 pt-1" aria-hidden="true">
-                      <div className="h-2 w-4/5 bg-zinc-800" />
-                      <div className="h-2 w-2/3 bg-zinc-800" />
-                      <div className="h-2 w-3/4 bg-zinc-800" />
-                    </div>
-                  )}
-                  {aiStreamState === "connecting" || aiStreamState === "streaming" ? (
-                    <span className="text-amber-300">▌</span>
-                  ) : null}
-                </div>
-              </div>
-
-              <label className="block shrink-0">
-                <textarea
-                  className="min-h-20 w-full resize-none border border-white/10 bg-black/45 p-2.5 leading-5 text-zinc-200 outline-none placeholder:text-zinc-600 disabled:text-zinc-600"
-                  disabled={aiStreamState === "connecting" || aiStreamState === "streaming"}
-                  onChange={(event) => setAiPrompt(event.target.value)}
-                  placeholder="Describe a scoped scene change..."
-                  value={aiPrompt}
-                />
-              </label>
-
-              <div className="grid shrink-0 grid-cols-2 gap-2">
-                <button
-                  className="border border-zinc-100 bg-zinc-100 px-3 py-2 font-semibold text-zinc-950 transition hover:bg-white disabled:border-white/10 disabled:bg-zinc-900 disabled:text-zinc-600"
-                  disabled={aiStreamState === "connecting" || aiStreamState === "streaming"}
-                  onClick={submitAiPrompt}
-                  type="button"
-                >
-                  Send
-                </button>
-                <button
-                  className="border border-white/10 bg-zinc-900 px-3 py-2 font-semibold text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200 disabled:text-zinc-700"
-                  disabled={aiStreamState === "connecting" || aiStreamState === "streaming"}
-                  onClick={clearAiOutput}
-                  type="button"
-                >
-                  Clear
-                </button>
-              </div>
-            </div>
-            )}
-          </section>
         </aside>
       </main>
       {paletteDialogSlot ? (
@@ -1834,6 +2077,84 @@ function formatVec3(value: [number, number, number] | undefined) {
   return value ? `[${value.join(", ")}]` : "No position";
 }
 
+function formatAiPlanResponse(response: AiPlanResponse): string {
+  if (response.result?.kind === "assistant_message") {
+    return [response.result.message, "", "No scene proposal was created."].join("\n");
+  }
+
+  const proposal = response.proposal;
+  const lines = [
+    `Generation: ${response.generationStatus ?? "unknown"}`,
+    `Validation: ${proposal.validationStatus}`,
+    "",
+    proposal.summary,
+  ];
+
+  if (proposal.warnings.length > 0) {
+    lines.push("", "Warnings:", ...proposal.warnings.map((warning) => `- ${warning}`));
+  }
+
+  if (proposal.nonExecutableNotes.length > 0) {
+    lines.push("", "Notes:", ...proposal.nonExecutableNotes.map((note) => `- ${note}`));
+  }
+
+  if (proposal.affectedTargets.length > 0) {
+    lines.push("", "Affected targets:", ...proposal.affectedTargets.map((target) => `- ${formatAiTarget(target)}`));
+  }
+
+  if (proposal.operations.length > 0) {
+    lines.push(
+      "",
+      "Operations:",
+      ...proposal.operations.map((operation) => {
+        const confirmation = operation.requiresUserConfirmation ? "confirm" : "no confirm";
+        const destructive = operation.destructive ? "destructive" : "non-destructive";
+
+        return `- ${operation.type} / ${destructive} / ${confirmation}: ${operation.reason}`;
+      }),
+    );
+  }
+
+  if (response.validationResult?.issues.length) {
+    lines.push(
+      "",
+      "Validation issues:",
+      ...response.validationResult.issues.map((issue) => {
+        const operation = issue.operationId ? ` / ${issue.operationId}` : "";
+        return `- ${issue.severity}${operation}: ${issue.message}`;
+      }),
+    );
+  }
+
+  if (response.parseResult?.status === "parse_error" && response.rawModelText) {
+    lines.push("", "Raw output:", response.rawModelText);
+  }
+
+  return lines.filter((line) => line !== undefined && line !== null).join("\n");
+}
+
+function formatAiTarget(target: AiPlanResponse["proposal"]["affectedTargets"][number]): string {
+  const parts: string[] = [target.kind];
+
+  if (target.objectId) {
+    parts.push(target.objectId);
+  }
+
+  if (target.componentId) {
+    parts.push(target.componentId);
+  }
+
+  if (target.layerId) {
+    parts.push(target.layerId);
+  }
+
+  if (target.voxelId) {
+    parts.push(target.voxelId);
+  }
+
+  return parts.join(" / ");
+}
+
 function getSelectedObjectPreview(
   objectId: string,
   componentId: string | undefined,
@@ -1907,6 +2228,82 @@ function getNextObjectName(scene: VoxelScene): string {
   return `Object ${index}`;
 }
 
+function parseAiContextTarget(value: string): AiPromptContextTarget | null {
+  try {
+    const target = JSON.parse(value) as Partial<AiPromptContextTarget>;
+
+    if (
+      target.type === "scene" ||
+      target.type === "object" ||
+      target.type === "component" ||
+      target.type === "reference"
+    ) {
+      return target as AiPromptContextTarget;
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
+function getAiContextLabel(target: AiPromptContextTarget): string {
+  if (target.type === "scene") {
+    return `Scene: ${target.name}`;
+  }
+
+  if (target.type === "object") {
+    return `Object: ${target.name}`;
+  }
+
+  if (target.type === "component") {
+    return `Component: ${target.objectName}/${target.name}`;
+  }
+
+  return `Ref: ${target.name}`;
+}
+
+function getAiSelectionContext(targets: AiPromptContextTarget[], scene: VoxelScene) {
+  const componentTarget = targets.find((target) => target.type === "component");
+
+  if (componentTarget?.type === "component") {
+    const object = scene.objects.find((currentObject) => currentObject.objectId === componentTarget.objectId);
+    const component = object?.components.find(
+      (currentComponent) => currentComponent.componentId === componentTarget.componentId
+    );
+
+    if (component) {
+      return {
+        selection: {
+          componentId: component.componentId,
+          objectId: object?.objectId ?? "",
+          type: "component" as const,
+        },
+        targetVersion: component.version,
+      };
+    }
+  }
+
+  const objectTarget = targets.find((target) => target.type === "object");
+
+  if (objectTarget?.type === "object") {
+    const object = scene.objects.find((currentObject) => currentObject.objectId === objectTarget.objectId);
+
+    if (object) {
+      return {
+        selection: { objectId: object.objectId, type: "object" as const },
+        targetVersion: object.version,
+      };
+    }
+  }
+
+  if (targets.some((target) => target.type === "scene")) {
+    return { selection: { type: "scene" as const } };
+  }
+
+  return null;
+}
+
 function readInitialWorkspace(project: VoxForgeProjectMetadata): LocalProjectWorkspace {
   const fallbackWorkspace = createInitialWorkspace(project);
 
@@ -1927,7 +2324,10 @@ function readInitialWorkspace(project: VoxForgeProjectMetadata): LocalProjectWor
       return fallbackWorkspace;
     }
 
-    return parsedWorkspace;
+    return {
+      ...parsedWorkspace,
+      references: parsedWorkspace.references ?? [],
+    };
   } catch {
     return fallbackWorkspace;
   }
@@ -1945,6 +2345,7 @@ function createInitialWorkspace(project: VoxForgeProjectMetadata): LocalProjectW
     hiddenObjectIds: [],
     paletteSlots: createInitialPaletteSlots(),
     projectId: project.projectId,
+    references: [],
     savedAt: new Date().toISOString(),
     scene,
     selectedComponentId: firstComponent?.componentId ?? "",
@@ -2074,6 +2475,99 @@ function slugify(value: string) {
 
 function cloneData<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
+}
+
+async function readReferenceFile(file: File): Promise<ReferenceAsset> {
+  const kind = getReferenceKind(file.type, file.name);
+  const baseAsset = {
+    addedAt: new Date().toISOString(),
+    id: `ref_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+    kind,
+    name: file.name,
+    size: file.size,
+    type: file.type || "application/octet-stream",
+  } satisfies Omit<ReferenceAsset, "dataUrl" | "text">;
+
+  if (kind === "image") {
+    return {
+      ...baseAsset,
+      dataUrl: await readFileAsDataUrl(file),
+    };
+  }
+
+  if (kind === "document") {
+    return {
+      ...baseAsset,
+      text: await file.text(),
+    };
+  }
+
+  return baseAsset;
+}
+
+function getDroppedImageUrl(dataTransfer: DataTransfer): string | null {
+  const uriList = dataTransfer.getData("text/uri-list").trim();
+  const plainText = dataTransfer.getData("text/plain").trim();
+  const html = dataTransfer.getData("text/html");
+  const htmlImageUrl = html.match(/<img[^>]+src=["']([^"']+)["']/i)?.[1] ?? null;
+
+  if (htmlImageUrl && isHttpUrl(htmlImageUrl)) {
+    return htmlImageUrl;
+  }
+
+  const candidates = [uriList, plainText, htmlImageUrl].filter(
+    (candidate): candidate is string => Boolean(candidate)
+  );
+
+  return candidates.find(isLikelyImageUrl) ?? null;
+}
+
+function createImageUrlReference(url: string): ReferenceAsset {
+  return {
+    addedAt: new Date().toISOString(),
+    dataUrl: url,
+    id: `ref_${Date.now()}_${Math.random().toString(36).slice(2)}`,
+    kind: "image",
+    name: imageNameFromUrl(url),
+    size: 0,
+    type: "image/url",
+  };
+}
+
+function isLikelyImageUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return isHttpUrl(value) && /\.(avif|gif|jpe?g|png|webp|svg)(\?.*)?$/i.test(url.pathname + url.search);
+  } catch {
+    return false;
+  }
+}
+
+function isHttpUrl(value: string): boolean {
+  try {
+    return /^https?:$/.test(new URL(value).protocol);
+  } catch {
+    return false;
+  }
+}
+
+function imageNameFromUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    const fileName = url.pathname.split("/").filter(Boolean).at(-1);
+    return fileName ? decodeURIComponent(fileName) : "Image Reference";
+  } catch {
+    return "Image Reference";
+  }
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", () => resolve(String(reader.result ?? "")));
+    reader.addEventListener("error", () => reject(reader.error));
+    reader.readAsDataURL(file);
+  });
 }
 
 async function readErrorResponse(response: Response) {

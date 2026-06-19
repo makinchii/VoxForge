@@ -34,6 +34,7 @@ export type VoxelComponent = {
 
 export type VoxelObject = {
   objectId: string;
+  parentObjectId?: string;
   name: string;
   type: string;
   version: number;

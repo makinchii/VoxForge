@@ -2,8 +2,8 @@ import type { ThreeEvent } from "@react-three/fiber";
 import { memo, useEffect, useMemo } from "react";
 import { BufferGeometry, Float32BufferAttribute } from "three";
 
-import { filterHiddenObjects, getMaterialColor } from "@/core/scene/sceneUtils";
-import type { Vec3, ViewportRenderMode, Voxel, VoxelScene } from "@/core/scene/sceneTypes";
+import { getMaterialColor } from "@/core/scene/sceneUtils";
+import type { Vec3, ViewportRenderMode, Voxel, VoxelObject, VoxelScene } from "@/core/scene/sceneTypes";
 
 export type VoxelPointerHit = {
   objectId: string;
@@ -36,6 +36,11 @@ type VoxelRendererProps = {
   onComponentPointerDown?: (objectId: string, componentId: string) => void;
 };
 
+type RenderObjectNode = {
+  children: RenderObjectNode[];
+  object: VoxelObject;
+};
+
 export function VoxelRenderer({
   scene,
   hoverPreview,
@@ -48,51 +53,140 @@ export function VoxelRenderer({
   onObjectPointerDown,
   onComponentPointerDown,
 }: VoxelRendererProps) {
-  const visibleScene = useMemo(() => filterHiddenObjects(scene, hiddenObjectIds), [hiddenObjectIds, scene]);
+  const objectTree = useMemo(() => buildObjectTree(scene), [scene]);
+  const hiddenObjects = useMemo(() => new Set(hiddenObjectIds), [hiddenObjectIds]);
 
   return (
     <group>
-      {visibleScene.objects.map((object) => {
-        const objectPreviewed = hoverPreview?.objectId === object.objectId;
+      {objectTree.map((node) => (
+        <ObjectRenderNode
+          displayMode={displayMode}
+          hiddenObjects={hiddenObjects}
+          hoverPreview={hoverPreview}
+          key={node.object.objectId}
+          node={node}
+          onComponentPointerDown={onComponentPointerDown}
+          onObjectPointerDown={onObjectPointerDown}
+          onVoxelPointerDown={onVoxelPointerDown}
+          onVoxelPointerOut={onVoxelPointerOut}
+          onVoxelPointerOver={onVoxelPointerOver}
+          scene={scene}
+          showBounds={showBounds}
+        />
+      ))}
+    </group>
+  );
+}
+
+function ObjectRenderNode({
+  displayMode,
+  hiddenObjects,
+  hoverPreview,
+  node,
+  onComponentPointerDown,
+  onObjectPointerDown,
+  onVoxelPointerDown,
+  onVoxelPointerOut,
+  onVoxelPointerOver,
+  scene,
+  showBounds,
+}: {
+  displayMode: ViewportRenderMode;
+  hiddenObjects: Set<string>;
+  hoverPreview?: VoxelHoverPreview;
+  node: RenderObjectNode;
+  onComponentPointerDown?: (objectId: string, componentId: string) => void;
+  onObjectPointerDown?: (objectId: string) => void;
+  onVoxelPointerDown?: (hit: VoxelPointerHit) => void;
+  onVoxelPointerOut?: () => void;
+  onVoxelPointerOver?: (hit: VoxelPointerHit) => void;
+  scene: VoxelScene;
+  showBounds: boolean;
+}) {
+  const { object } = node;
+
+  if (hiddenObjects.has(object.objectId)) {
+    return null;
+  }
+
+  const objectPreviewed = hoverPreview?.objectId === object.objectId;
+
+  return (
+    <group position={object.transform.position} rotation={object.transform.rotation} scale={object.transform.scale}>
+      {object.components.map((component) => {
+        const componentPreviewed = objectPreviewed && hoverPreview?.componentId === component.componentId;
 
         return (
-          <group key={object.objectId} position={object.transform.position} rotation={object.transform.rotation} scale={object.transform.scale}>
-            {object.components.map((component) => {
-              const componentPreviewed = objectPreviewed && hoverPreview?.componentId === component.componentId;
-
-              return (
-                <group key={component.componentId}>
-                  {component.voxels.map((voxel) => (
-                    <VoxelMesh
-                      componentId={component.componentId}
-                      displayMode={displayMode}
-                      highlighted={isVoxelPreviewed(hoverPreview, object.objectId, component.componentId, voxel.voxelId)}
-                      key={`${component.componentId}_${voxel.voxelId}`}
-                      objectId={object.objectId}
-                      onComponentPointerDown={onComponentPointerDown}
-                      onObjectPointerDown={onObjectPointerDown}
-                      onVoxelPointerDown={onVoxelPointerDown}
-                      onVoxelPointerOut={onVoxelPointerOut}
-                      onVoxelPointerOver={onVoxelPointerOver}
-                      previewColor={hoverPreview?.color}
-                      scene={scene}
-                      voxel={voxel}
-                    />
-                  ))}
-                  {hoverPreview?.scope === "primitive" && componentPreviewed && hoverPreview.position ? (
-                    <PrimitivePreview color={hoverPreview.color ?? "#ffffff"} position={hoverPreview.position} />
-                  ) : null}
-                  {showBounds ? (
-                    <VoxelBoundaryLines color={componentPreviewed ? "#facc15" : "#cbd5e1"} voxels={component.voxels} />
-                  ) : null}
-                </group>
-              );
-            })}
+          <group key={component.componentId}>
+            {component.voxels.map((voxel) => (
+              <VoxelMesh
+                componentId={component.componentId}
+                displayMode={displayMode}
+                highlighted={isVoxelPreviewed(hoverPreview, object.objectId, component.componentId, voxel.voxelId)}
+                key={`${component.componentId}_${voxel.voxelId}`}
+                objectId={object.objectId}
+                onComponentPointerDown={onComponentPointerDown}
+                onObjectPointerDown={onObjectPointerDown}
+                onVoxelPointerDown={onVoxelPointerDown}
+                onVoxelPointerOut={onVoxelPointerOut}
+                onVoxelPointerOver={onVoxelPointerOver}
+                previewColor={hoverPreview?.color}
+                scene={scene}
+                voxel={voxel}
+              />
+            ))}
+            {hoverPreview?.scope === "primitive" && componentPreviewed && hoverPreview.position ? (
+              <PrimitivePreview color={hoverPreview.color ?? "#ffffff"} position={hoverPreview.position} />
+            ) : null}
+            {showBounds ? (
+              <VoxelBoundaryLines color={componentPreviewed ? "#facc15" : "#cbd5e1"} voxels={component.voxels} />
+            ) : null}
           </group>
         );
       })}
+      {node.children.map((childNode) => (
+        <ObjectRenderNode
+          displayMode={displayMode}
+          hiddenObjects={hiddenObjects}
+          hoverPreview={hoverPreview}
+          key={childNode.object.objectId}
+          node={childNode}
+          onComponentPointerDown={onComponentPointerDown}
+          onObjectPointerDown={onObjectPointerDown}
+          onVoxelPointerDown={onVoxelPointerDown}
+          onVoxelPointerOut={onVoxelPointerOut}
+          onVoxelPointerOver={onVoxelPointerOver}
+          scene={scene}
+          showBounds={showBounds}
+        />
+      ))}
     </group>
   );
+}
+
+function buildObjectTree(scene: VoxelScene): RenderObjectNode[] {
+  const nodes = new Map<string, RenderObjectNode>(
+    scene.objects.map((object) => [object.objectId, { children: [], object }])
+  );
+  const roots: RenderObjectNode[] = [];
+
+  for (const object of scene.objects) {
+    const node = nodes.get(object.objectId);
+
+    if (!node) {
+      continue;
+    }
+
+    const parentNode = object.parentObjectId ? nodes.get(object.parentObjectId) : undefined;
+
+    if (parentNode && parentNode.object.objectId !== object.objectId) {
+      parentNode.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+
+  return roots;
 }
 
 function VoxelMesh({

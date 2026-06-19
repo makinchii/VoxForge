@@ -59,18 +59,23 @@ The app remains responsible for validation, preview, acceptance, rejection, hist
 
 Source assets and templates are reusable definitions. Scenes contain placed instances and scene-owned layers. Normal edits should affect selected placed instances, selected components, or active scene layers. Normal edits must not mutate source assets unless the user explicitly enters source-edit mode or chooses to apply changes back to source.
 
-This pass does not implement live JSON patch generation. It only provides type and documentation groundwork for future structured proposal generation.
+This pass does not implement live JSON patch execution. It provides type groundwork and a server-side planning route that can parse provider JSON into an unvalidated proposal envelope.
 
 ## Planning Route Boundary
 
-`/api/agent/plan` is the server-side VoxForge planning boundary for future AI proposal previews. The route accepts a prompt, defaults to Plan Mode, may accept compact context packet fields, and returns a non-executing proposal scaffold.
+`/api/agent/plan` is the server-side VoxForge planning boundary for AI proposal previews. The route accepts a prompt, defaults to Plan Mode, may accept compact context packet fields, and returns a non-executing proposal envelope.
 
-The current route response is intentionally conservative:
+The route response is intentionally conservative:
 
 - `type: "ai_proposal"` inside the proposal.
 - `executable: false`.
 - `validationStatus: "not_validated"`.
-- Empty operations.
 - Explicit notes that no scene changes were applied.
+- `parseResult.status: "parsed_not_validated"` only when model JSON matches the non-executing proposal envelope.
+- `parseResult.status: "parse_error"` when provider text cannot be parsed into a safe proposal envelope.
 
-The route does not connect UI, call OpenInfer, parse model output, validate operations, execute patches, mutate scenes, or write history. Those remain future work.
+When called with `providerMode: "openinfer"`, the route builds the proposal prompt server-side, calls OpenInfer server-side, and attempts to parse strict JSON model output into an `ai_proposal` draft. Parsed output remains untrusted and non-executing until VoxForge validation is implemented.
+
+Parsed proposals are validated for display only. Validation checks schema shape, operation allowlist, scene revision, target existence, target versions, ownership mode, source asset protection, Vec3 shape, world bounds, materials, templates, operation limits, voxel limits, destructive confirmation, and conservative scope boundaries.
+
+Validation status does not authorize execution. The route does not execute patches, mutate scenes, or write history. Those remain future work.

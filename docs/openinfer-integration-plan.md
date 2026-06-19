@@ -64,14 +64,14 @@ The `/api/agent/*` routes are VoxForge-specific. They should build prompts, summ
 
 First-pass provider target: keep `/api/openinfer/text` as generic provider infrastructure. The browser should call VoxForge routes only when the UI integration pass is ready; it must not call OpenInfer directly.
 
-First-pass agent target: `/api/agent/plan` is VoxForge-owned proposal infrastructure. It currently returns deterministic, non-executing proposal scaffolds with `executable: false` and `validationStatus: "not_validated"`. It does not call OpenInfer yet, does not parse model JSON, does not validate operations, and does not mutate scenes.
+First-pass agent target: `/api/agent/plan` is VoxForge-owned proposal infrastructure. It returns non-executing proposal envelopes with `executable: false`. In scaffold mode it returns a deterministic empty proposal. In OpenInfer mode it calls OpenInfer server-side, parses strict JSON model output, and validates the proposal for display only. It does not execute operations or mutate scenes.
 
 Route responsibilities:
 
 - `/api/openinfer/text`: sends text-only requests to OpenInfer and streams output.
 - `/api/openinfer/vision`: sends image/text requests to OpenInfer and streams output.
 - `/api/openinfer/models`: reports configured provider/model status for the UI.
-- `/api/agent/plan`: creates a scoped AI planning response and returns a previewable, non-executable proposal draft. The current scaffold response contains no operations.
+- `/api/agent/plan`: creates a scoped AI planning response and returns a non-executable proposal draft with parse and validation metadata. Validation is display-only until executor, undo, and confirmation gates exist.
 - `/api/agent/build`: future-only route that may request faster application but must still require app-side validation, conflict checks, confirmation gates, and undo integration.
 
 ## 5. Core Workflows

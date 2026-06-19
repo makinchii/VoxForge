@@ -1,6 +1,7 @@
 "use client";
 
 import { Canvas, useThree } from "@react-three/fiber";
+import type { ThreeEvent } from "@react-three/fiber";
 import { useEffect } from "react";
 import { Vector3, type Camera } from "three";
 
@@ -38,6 +39,7 @@ type VoxelCanvasProps = {
   onVoxelPointerDown?: (hit: VoxelPointerHit) => void;
   onVoxelPointerOver?: (hit: VoxelPointerHit) => void;
   onVoxelPointerOut?: () => void;
+  onGridPointerDown?: (position: Vec3) => void;
   onObjectPointerDown?: (objectId: string) => void;
   onComponentPointerDown?: (objectId: string, componentId: string) => void;
 };
@@ -60,6 +62,7 @@ export function VoxelCanvas({
   onVoxelPointerDown,
   onVoxelPointerOver,
   onVoxelPointerOut,
+  onGridPointerDown,
   onObjectPointerDown,
   onComponentPointerDown,
 }: VoxelCanvasProps) {
@@ -93,6 +96,9 @@ export function VoxelCanvas({
           onComponentPointerDown={onComponentPointerDown}
         />
         <ViewportWheelInput onMoveWheel={onMoveWheel} />
+        {onGridPointerDown ? (
+          <GridPointerPlane onGridPointerDown={onGridPointerDown} worldSize={scene.world.size} />
+        ) : null}
         <CameraRig
           enableZoom={!onMoveWheel}
           focusComponentId={focusComponentId ?? selectedComponentId}
@@ -102,6 +108,39 @@ export function VoxelCanvas({
         />
       </Canvas>
     </div>
+  );
+}
+
+function GridPointerPlane({
+  onGridPointerDown,
+  worldSize,
+}: {
+  onGridPointerDown: (position: Vec3) => void;
+  worldSize: Vec3;
+}) {
+  const [width, , depth] = worldSize;
+
+  function handlePointerDown(event: ThreeEvent<PointerEvent>) {
+    event.stopPropagation();
+    const x = Math.floor(event.point.x);
+    const z = Math.floor(event.point.z);
+
+    if (x < 0 || x >= width || z < 0 || z >= depth) {
+      return;
+    }
+
+    onGridPointerDown([x, 0, z]);
+  }
+
+  return (
+    <mesh
+      onPointerDown={handlePointerDown}
+      position={[width / 2, 0.06, depth / 2]}
+      rotation={[-Math.PI / 2, 0, 0]}
+    >
+      <planeGeometry args={[width, depth]} />
+      <meshBasicMaterial transparent opacity={0} />
+    </mesh>
   );
 }
 

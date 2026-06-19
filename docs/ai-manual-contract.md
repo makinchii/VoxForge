@@ -8,7 +8,7 @@ The project stores the truth. The model receives compact context. The model retu
 
 OpenInfer is provider infrastructure. It streams model output, but it does not own the VoxForge proposal schema, validation rules, scene graph, editor state, history, or undo model.
 
-`/api/agent/plan` is VoxForge proposal infrastructure. Its first implementation returns a non-executing proposal scaffold only. It is safe to call server-side later from UI work, but it does not currently call OpenInfer, validate operations, execute patches, mutate scenes, or write history.
+`/api/agent/plan` is VoxForge proposal infrastructure. It can return a non-executing proposal scaffold or call OpenInfer server-side and parse strict non-executing proposal JSON. Parsed output is validated for display only; the route does not execute patches, mutate scenes, or write history.
 
 ## Manual Mode Ownership
 
@@ -129,6 +129,8 @@ Before any future proposal can be accepted or applied, VoxForge must validate th
 - Stale state after manual edits.
 
 Validation belongs to VoxForge, not OpenInfer.
+
+The current validator is a proposal-display gate. A `valid` proposal means it is structurally safe to show as a draft, not safe to apply. Future execution still needs an executor, undo transaction, stale revalidation, and user confirmation gates.
 
 ## User Confirmation Gates
 

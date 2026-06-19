@@ -1,4 +1,4 @@
-import { identityTransform, type Bounds, type Transform, type Vec3, type Voxel, type VoxelComponent, type VoxelObject } from "@/core/scene/sceneTypes";
+import { identityTransform, type Bounds, type Transform, type Vec3, type Voxel, type VoxelComponent, type VoxelObject } from "../scene/sceneTypes.ts";
 
 function withTransform(transform?: Transform): Transform {
   return transform ?? identityTransform;

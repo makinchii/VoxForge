@@ -1,15 +1,28 @@
 import type { AiEditScope, AiRequestMode } from "@/core/ai/aiModeTypes";
+import type { AiContextPacket } from "@/core/ai/contextPacketTypes";
 import type { AiPlanRequest, AiPlanResponse } from "@/core/ai/planRouteTypes";
+import type { AiProposalParseResult } from "@/core/ai/proposalParseTypes";
+import { parseAiModelResponse } from "@/core/ai/proposalParser";
 import type { AiProposalDraft } from "@/core/ai/proposalTypes";
 import type { AiRequiredValidationCheck } from "@/core/ai/proposalValidationTypes";
-import { getOpenInferConfig } from "@/lib/openinfer/openinferClient";
+import { validateAiProposalDraft } from "@/core/ai/proposalValidator";
+import { buildOpenInferProposalPrompt } from "@/lib/openinfer/proposalPrompt";
+import {
+  getOpenInferConfig,
+  hasOpenInferApiKey,
+  OpenInferError,
+  streamOpenInferText,
+} from "@/lib/openinfer/openinferClient";
 
 type PlanRouteBody = {
   prompt?: unknown;
   mode?: unknown;
+  providerMode?: unknown;
   requestId?: unknown;
   context?: unknown;
 };
+
+type AiRequestIntent = "assistant" | "scene_edit" | "unclear";
 
 const requiredValidation: AiRequiredValidationCheck[] = [
   "schema",
@@ -49,16 +62,207 @@ export async function POST(request: Request): Promise<Response> {
   const sceneId = getSceneId(parsed.request.context) ?? "unknown_scene";
   const sceneRevision = getSceneRevision(parsed.request.context) ?? 0;
   const scope = getScope(parsed.request.context) ?? "whole_scene";
+  const requestIntent = classifyAiRequestIntent(parsed.request.prompt);
 
-  const proposal: AiProposalDraft = {
+  const proposal = createScaffoldProposal({
+    requestId,
+    model: providerConfig.model,
+    sceneId,
+    sceneRevision,
+    scope,
+    summary: "Non-executing AI planning scaffold created. No scene changes were applied.",
+  });
+
+  if (parsed.request.providerMode === "openinfer") {
+    if (!hasOpenInferApiKey()) {
+      return Response.json(
+        createPlanResponse({
+          providerConfig,
+          proposal,
+          generationStatus: "provider_unconfigured",
+          message: "OpenInfer is not configured. No scene changes were applied.",
+          providerError: {
+            provider: "OpenInfer",
+            message: "OpenInfer API key is not configured.",
+          },
+        }),
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+
+    try {
+      const context = createPromptContext(parsed.request, {
+        model: providerConfig.model,
+        requestId,
+        sceneId,
+        sceneRevision,
+      });
+      const prompt = buildOpenInferProposalPrompt(context, { requestIntent });
+      const textStream = await streamOpenInferText({
+        input: prompt,
+        temperature: 0.2,
+        max_output_tokens: 1400,
+      });
+      const rawModelText = await readTextStream(textStream);
+      const parsedModelResponse = parseAiModelResponse(rawModelText);
+
+      if (parsedModelResponse.kind === "assistant_message") {
+        return Response.json(
+          createPlanResponse({
+            providerConfig,
+            proposal,
+            generationStatus: "assistant_message",
+            rawModelText,
+            result: {
+              kind: "assistant_message",
+              message: parsedModelResponse.message,
+              reason: parsedModelResponse.reason,
+              rawModelText,
+            },
+            message: parsedModelResponse.message,
+          }),
+          { headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      const { parseResult } = parsedModelResponse;
+      const parsedProposal = parseResult.status === "parsed_not_validated" ? parseResult.proposal : undefined;
+
+      if (parsedProposal) {
+        const validationResult = validateAiProposalDraft(parsedProposal, context);
+        const validatedProposal: AiProposalDraft = {
+          ...parsedProposal,
+          executable: false,
+          validationStatus: validationResult.status,
+          validationIssues: validationResult.issues,
+        };
+
+        return Response.json(
+          createPlanResponse({
+            providerConfig,
+            proposal: validatedProposal,
+            generationStatus: "validated",
+            rawModelText,
+            parseResult: {
+              ...parseResult,
+              proposal: validatedProposal,
+            },
+            validationResult,
+            result: {
+              kind: "scene_proposal",
+              proposal: validatedProposal,
+              parseResult: {
+                ...parseResult,
+                proposal: validatedProposal,
+              },
+              validationResult,
+              rawModelText,
+            },
+            message: "OpenInfer proposal parsed and validated for display only. No scene changes were applied.",
+          }),
+          { headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      if (requestIntent === "assistant") {
+        const assistantMessage = extractAssistantMessageFromMalformedOutput(rawModelText);
+
+        return Response.json(
+          createPlanResponse({
+            providerConfig,
+            proposal,
+            generationStatus: "assistant_message",
+            rawModelText,
+            result: {
+              kind: "assistant_message",
+              message: assistantMessage,
+              reason: "non_scene_request",
+              rawModelText,
+            },
+            message: assistantMessage,
+          }),
+          { headers: { "Cache-Control": "no-store" } },
+        );
+      }
+
+      const responseProposal = createRawOutputProposal(proposal, parseResult.status);
+
+      return Response.json(
+        createPlanResponse({
+          providerConfig,
+          proposal: responseProposal,
+          generationStatus: "parse_error",
+          rawModelText,
+          parseResult,
+          result: {
+            kind: "scene_proposal",
+            proposal: responseProposal,
+            parseResult,
+            rawModelText,
+          },
+          message: "OpenInfer raw output could not be parsed as a proposal. No scene changes were applied.",
+        }),
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    } catch (error) {
+      const providerError = {
+        provider: "OpenInfer" as const,
+        status: error instanceof OpenInferError ? error.status : undefined,
+        message: error instanceof Error ? error.message : "OpenInfer provider request failed.",
+      };
+
+      return Response.json(
+        createPlanResponse({
+          providerConfig,
+          proposal,
+          generationStatus: "provider_error",
+          providerError,
+          message: "OpenInfer provider request failed. No scene changes were applied.",
+        }),
+        { headers: { "Cache-Control": "no-store" }, status: 502 },
+      );
+    }
+  }
+
+  return Response.json(
+    createPlanResponse({
+      providerConfig,
+      proposal,
+      generationStatus: "scaffold",
+      message: "Returned a non-executing proposal scaffold. No scene changes were applied.",
+    }),
+    {
+      headers: {
+        "Cache-Control": "no-store",
+      },
+    },
+  );
+}
+
+function createScaffoldProposal({
+  requestId,
+  model,
+  sceneId,
+  sceneRevision,
+  scope,
+  summary,
+}: {
+  requestId: string;
+  model: string;
+  sceneId: string;
+  sceneRevision: number;
+  scope: AiEditScope;
+  summary: string;
+}): AiProposalDraft {
+  return {
     type: "ai_proposal",
     proposalId: `proposal_${crypto.randomUUID()}`,
     requestId,
     provider: "OpenInfer",
-    model: providerConfig.model,
+    model,
     mode: "plan",
     executable: false,
-    summary: "Non-executing AI planning scaffold created. No scene changes were applied.",
+    summary,
     assumptions: [
       "This route currently returns a deterministic scaffold response instead of model-generated operations.",
       "Any future operations must be validated by VoxForge before preview or application.",
@@ -90,8 +294,41 @@ export async function POST(request: Request): Promise<Response> {
     validationStatus: "not_validated",
     validationIssues: [],
   };
+}
 
-  const response: AiPlanResponse = {
+function createRawOutputProposal(proposal: AiProposalDraft, parseStatus: AiProposalParseResult["status"]): AiProposalDraft {
+  return {
+    ...proposal,
+    summary: parseStatus === "parse_error"
+      ? "OpenInfer returned malformed proposal text. No scene changes were applied."
+      : "OpenInfer returned raw proposal text. No scene changes were applied.",
+    assumptions: [
+      "Provider output has not been accepted as trusted VoxForge operations.",
+      "VoxForge validation is still required before preview or application.",
+    ],
+    warnings: [
+      "The model output is non-executing.",
+      parseStatus === "parse_error"
+        ? "The model output could not be parsed as strict proposal JSON."
+        : "Do not treat this response as validated scene data.",
+    ],
+  };
+}
+
+function createPlanResponse({
+  providerConfig,
+  proposal,
+  generationStatus,
+  rawModelText,
+  parseResult,
+  validationResult,
+  result,
+  providerError,
+  message,
+}: Omit<AiPlanResponse, "type" | "executable" | "provider"> & {
+  providerConfig: ReturnType<typeof getOpenInferConfig>;
+}): AiPlanResponse {
+  return {
     type: "agent_plan",
     executable: false,
     provider: {
@@ -100,15 +337,15 @@ export async function POST(request: Request): Promise<Response> {
       baseUrl: providerConfig.baseUrl,
       model: providerConfig.model,
     },
+    result,
     proposal,
-    message: "Returned a non-executing proposal scaffold. No scene changes were applied.",
+    generationStatus,
+    rawModelText,
+    parseResult,
+    validationResult,
+    providerError,
+    message,
   };
-
-  return Response.json(response, {
-    headers: {
-      "Cache-Control": "no-store",
-    },
-  });
 }
 
 function parsePlanRequest(body: unknown): { request: AiPlanRequest } | { error: string } {
@@ -130,6 +367,10 @@ function parsePlanRequest(body: unknown): { request: AiPlanRequest } | { error: 
     return { error: "Build Mode is future-only. Use plan mode for non-executing proposals." };
   }
 
+  if (routeBody.providerMode !== undefined && routeBody.providerMode !== "scaffold" && routeBody.providerMode !== "openinfer") {
+    return { error: "providerMode must be scaffold or openinfer when provided." };
+  }
+
   if (routeBody.requestId !== undefined && typeof routeBody.requestId !== "string") {
     return { error: "requestId must be a string when provided." };
   }
@@ -146,10 +387,79 @@ function parsePlanRequest(body: unknown): { request: AiPlanRequest } | { error: 
     request: {
       prompt: routeBody.prompt,
       mode: (routeBody.mode as AiRequestMode | undefined) ?? "plan",
+      providerMode: routeBody.providerMode === "openinfer" ? "openinfer" : "scaffold",
       requestId: routeBody.requestId,
       context: routeBody.context,
     },
   };
+}
+
+function createPromptContext(
+  request: AiPlanRequest,
+  defaults: { model: string; requestId: string; sceneId: string; sceneRevision: number },
+): AiContextPacket {
+  return {
+    requestId: defaults.requestId,
+    createdAt: new Date().toISOString(),
+    provider: "OpenInfer",
+    model: defaults.model,
+    mode: "plan",
+    manualMode: request.context?.manualMode ?? "assist",
+    userPrompt: request.prompt,
+    workspace: request.context?.workspace ?? {
+      projectId: "unknown_project",
+      projectName: "VoxForge Workspace",
+      folderName: "workspace",
+      activeScenePath: "scenes/main.scene.json",
+      referenceSummaries: [],
+    },
+    editor: request.context?.editor ?? {
+      activeToolId: "assist",
+      manualMode: "assist",
+      requestMode: "plan",
+    },
+    scene: request.context?.scene ?? {
+      sceneId: defaults.sceneId,
+      revision: defaults.sceneRevision,
+      world: { size: [32, 16, 32], unit: "voxel" },
+      palette: [],
+      objects: [],
+    },
+    selection: request.context?.selection ?? { selection: { type: "none" } },
+    selectedTarget: request.context?.selectedTarget,
+    availableActions: request.context?.availableActions ?? [],
+    availableTemplates: request.context?.availableTemplates ?? [],
+    constraints: request.context?.constraints ?? {
+      maxOperations: 4,
+      maxVoxelChanges: 250,
+      preserveUserWork: true,
+      requireProposalOnly: true,
+      allowRawVoxelEditing: false,
+      allowSourceAssetEditing: false,
+      forbiddenActions: ["deleteObject", "removeComponent", "removeVoxels", "replaceVoxels"],
+    },
+  };
+}
+
+async function readTextStream(stream: ReadableStream<string>): Promise<string> {
+  const reader = stream.getReader();
+  let output = "";
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+
+      if (done) {
+        break;
+      }
+
+      output += value;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return output;
 }
 
 function hasValidContextShape(context: object): boolean {
@@ -184,6 +494,70 @@ function getScope(context: AiPlanRequest["context"]): AiEditScope | undefined {
   return isAiEditScope((context as { scope?: unknown } | undefined)?.scope)
     ? (context as { scope: AiEditScope }).scope
     : undefined;
+}
+
+function classifyAiRequestIntent(prompt: string): AiRequestIntent {
+  const normalizedPrompt = prompt.toLowerCase();
+
+  if (/\b(print|echo|repeat|what is|explain|describe|help|summarize|tell me|show me the prompt)\b/.test(normalizedPrompt)) {
+    return "assistant";
+  }
+
+  if (/\b(create|make|build|generate|place|move|recolor|color|turn|paint|add|remove|delete|resize|rename|rotate|change)\b/.test(normalizedPrompt)) {
+    return "scene_edit";
+  }
+
+  return "unclear";
+}
+
+function extractAssistantMessageFromMalformedOutput(rawModelText: string): string {
+  const fallback = "This request does not describe a scene change. No scene proposal was created.";
+  const jsonText = extractJsonObject(rawModelText);
+
+  if (!jsonText) {
+    return rawModelText.trim() || fallback;
+  }
+
+  try {
+    const parsed = JSON.parse(jsonText) as unknown;
+
+    if (!isObject(parsed)) {
+      return fallback;
+    }
+
+    if (typeof parsed.message === "string" && parsed.message.trim()) {
+      return parsed.message;
+    }
+
+    if (typeof parsed.summary === "string" && parsed.summary.trim()) {
+      return parsed.summary;
+    }
+
+    if (typeof parsed.nonExecutableNotes === "string" && parsed.nonExecutableNotes.trim()) {
+      return parsed.nonExecutableNotes;
+    }
+  } catch {
+    return fallback;
+  }
+
+  return fallback;
+}
+
+function extractJsonObject(rawText: string): string | null {
+  const text = rawText.trim();
+
+  if (!text) {
+    return null;
+  }
+
+  if (text.startsWith("{") && text.endsWith("}")) {
+    return text;
+  }
+
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+
+  return start !== -1 && end > start ? text.slice(start, end + 1) : null;
 }
 
 function isAiEditScope(value: unknown): value is AiEditScope {

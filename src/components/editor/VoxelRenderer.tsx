@@ -1,5 +1,5 @@
 import type { ThreeEvent } from "@react-three/fiber";
-import { useEffect, useMemo } from "react";
+import { memo, useEffect, useMemo } from "react";
 import { BufferGeometry, Float32BufferAttribute } from "three";
 
 import { filterHiddenObjects, getMaterialColor } from "@/core/scene/sceneUtils";
@@ -48,7 +48,7 @@ export function VoxelRenderer({
   onObjectPointerDown,
   onComponentPointerDown,
 }: VoxelRendererProps) {
-  const visibleScene = filterHiddenObjects(scene, hiddenObjectIds);
+  const visibleScene = useMemo(() => filterHiddenObjects(scene, hiddenObjectIds), [hiddenObjectIds, scene]);
 
   return (
     <group>
@@ -185,7 +185,7 @@ function isVoxelPreviewed(
   return false;
 }
 
-function VoxelBoundaryLines({ color, voxels }: { color: string; voxels: Voxel[] }) {
+const VoxelBoundaryLines = memo(function VoxelBoundaryLines({ color, voxels }: { color: string; voxels: Voxel[] }) {
   const geometry = useMemo(() => createVoxelBoundaryGeometry(voxels), [voxels]);
 
   useEffect(() => {
@@ -204,7 +204,7 @@ function VoxelBoundaryLines({ color, voxels }: { color: string; voxels: Voxel[] 
       <lineBasicMaterial color={color} depthWrite={false} transparent opacity={0.78} />
     </lineSegments>
   );
-}
+});
 
 function createVoxelPointerHandler(
   objectId: string,

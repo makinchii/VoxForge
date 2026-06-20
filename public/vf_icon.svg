@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="VoxForge icon">
+  <rect width="64" height="64" rx="14" fill="#09090b"/>
+  <path d="M18 17h11l5 19 5-19h11L39 48H29L18 17Z" fill="#f8fafc"/>
+  <path d="M18 17h32v8H30l2 7h14v8H34l2 8H25L18 17Z" fill="#38bdf8" fill-opacity="0.9"/>
+</svg>

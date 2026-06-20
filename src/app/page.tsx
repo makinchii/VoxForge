@@ -45,10 +45,18 @@ function readStoredProjects() {
       ? (JSON.parse(storedProjects) as VoxForgeProjectMetadata[])
       : [];
 
-    return mergeBuiltInProjects(parsedProjects);
+    return mergeBuiltInProjects(parsedProjects.filter((project) => !isEmptySampleWorkspace(project)));
   } catch {
     return recentProjects;
   }
+}
+
+function isEmptySampleWorkspace(project: VoxForgeProjectMetadata) {
+  const isNamedSample = [project.folderName, project.manifest.projectName].some(
+    (name) => name.trim().toLowerCase() === "sample"
+  );
+
+  return isNamedSample && project.objectCount === 0 && project.componentCount === 0;
 }
 
 function mergeBuiltInProjects(storedProjects: VoxForgeProjectMetadata[]) {

@@ -16,9 +16,8 @@ export const metadata: Metadata = {
   title: "VoxForge",
   description: "AI-assisted voxel editor project launcher",
   icons: {
-    icon: "/vf_icon.png",
-    shortcut: "/vf_icon.png",
-    apple: "/vf_icon.png",
+    icon: "/vf_icon.svg",
+    shortcut: "/vf_icon.svg",
   },
 };
 

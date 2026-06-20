@@ -4,7 +4,7 @@ import { createGroundPatchObject, createSimpleHouseObject, createSmallOakTreeObj
 
 export const sampleScene: VoxelScene = {
   sceneId: "scene_sample",
-  name: "Sample Voxel Workspace",
+  name: "Demo Voxel Workspace",
   revision: 1,
   world: {
     size: [32, 16, 32],

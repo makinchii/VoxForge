@@ -8,7 +8,7 @@ VoxForge is an AI-assisted voxel editor for fast, iterative scene creation. It c
 
 The project is built around a simple product rule: the editor owns the scene, AI proposes structured changes, and the user decides what becomes part of the project.
 
-![VoxForge project launcher](vf_projectselect.png)
+![VoxForge project launcher](public/readme/project-select.png)
 
 ## What It Does
 
@@ -18,7 +18,7 @@ The project is built around a simple product rule: the editor owns the scene, AI
 - Streams OpenInfer responses through server-side routes, keeping provider keys out of the browser.
 - Converts AI output into structured proposal data that can be previewed before scene changes are kept.
 
-![VoxForge editor workspace](vf_editor.png)
+![VoxForge editor workspace](public/readme/editor.png)
 
 ## Why It Matters
 

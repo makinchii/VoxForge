@@ -20,6 +20,9 @@ import {
 } from "lucide-react";
 import { VoxelCanvas, type ViewAxisMove, type VoxelHoverPreview, type VoxelPointerHit } from "@/components/editor/VoxelCanvas";
 import { defaultMaterials } from "@/core/materials/defaultMaterials";
+import { buildAiProposalPreview } from "@/core/ai/aiPreviewBuilder";
+import type { AiRequestMode } from "@/core/ai/aiModeTypes";
+import { formatAiPlanResponseForUser } from "@/core/ai/aiPlanDisplay";
 import type { AiPlanResponse } from "@/core/ai/planRouteTypes";
 import type { VoxForgeProjectMetadata } from "@/core/project/types";
 import {
@@ -58,6 +61,7 @@ import type { Material, VoxelScene } from "@/core/scene/sceneTypes";
 import { createGroundPatchObject, createSimpleHouseObject, createSmallOakTreeObject, createSmallPondObject } from "@/core/templates/basicTemplates";
 
 type EditorShellProps = {
+  onBackToLauncher?: () => void;
   onProjectSaved?: (summary: ProjectSaveSummary) => void;
   project: VoxForgeProjectMetadata;
 };
@@ -183,8 +187,30 @@ type WorkspaceTab = "materials" | "references" | "scene";
 
 type AiStreamState = "idle" | "connecting" | "streaming" | "complete" | "error";
 
-export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
+type AiConversationMessage = {
+  createdAt: string;
+  id: string;
+  role: "user" | "assistant" | "system";
+  status?: "streaming" | "complete" | "error";
+  text: string;
+};
+
+type AiPreviewState = {
+  proposalId: string;
+  requestId: string;
+  baseSceneRevision: number;
+  beforeScene: VoxelScene;
+  proposedScene: VoxelScene;
+  display: "before" | "after";
+  summary: string;
+  validationStatus: string;
+};
+
+export function EditorShell({ onBackToLauncher, onProjectSaved, project }: EditorShellProps) {
   const [initialWorkspace] = useState(() => readInitialWorkspace(project));
+  const [lastSavedWorkspaceJson, setLastSavedWorkspaceJson] = useState(() =>
+    JSON.stringify({ ...initialWorkspace, savedAt: "snapshot" })
+  );
   const [scene, setScene] = useState(initialWorkspace.scene);
   const objectCount = getSceneObjectCount(scene);
   const defaultObject =
@@ -223,12 +249,16 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
   const [objectNameDraft, setObjectNameDraft] = useState("");
   const [displayMode, setDisplayMode] = useState<"lit" | "solid">(initialWorkspace.displayMode);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const [returnDialogOpen, setReturnDialogOpen] = useState(false);
   const [collapsedPanels, setCollapsedPanels] = useState<RightPanelId[]>([]);
   const [aiPrompt, setAiPrompt] = useState("");
+  const [aiRequestMode, setAiRequestMode] = useState<AiRequestMode>("plan");
+  const [aiPreviewState, setAiPreviewState] = useState<AiPreviewState | null>(null);
   const [references, setReferences] = useState<ReferenceAsset[]>(initialWorkspace.references ?? []);
   const [aiAttachments, setAiAttachments] = useState<ReferenceAsset[]>([]);
   const [aiContextTargets, setAiContextTargets] = useState<AiPromptContextTarget[]>([]);
-  const [aiOutput, setAiOutput] = useState("");
+  const [aiMessages, setAiMessages] = useState<AiConversationMessage[]>([]);
+  const [, setAiOutput] = useState("");
   const [aiError, setAiError] = useState("");
   const [aiStreamState, setAiStreamState] = useState<AiStreamState>("idle");
   const [, setLatestStatusMessage] = useState("Manual workspace ready.");
@@ -264,9 +294,11 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
       ? getSelectedObjectPreview(selectedObject.objectId, selectedObject.components[0]?.componentId)
       : undefined);
   const sceneTree = buildSceneTree(scene);
+  const visibleScene = aiPreviewState?.display === "after" ? aiPreviewState.proposedScene : scene;
   const scenePanelCollapsed = collapsedPanels.includes("scene");
   const inspectorPanelCollapsed = collapsedPanels.includes("inspector");
   const aiPanelCollapsed = collapsedPanels.includes("ai");
+  const workspaceDirty = getWorkspaceSnapshotJson() !== lastSavedWorkspaceJson;
 
   function getEditorSnapshot(): EditorHistorySnapshot {
     return {
@@ -305,12 +337,17 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
     };
   }
 
+  function getWorkspaceSnapshotJson() {
+    return JSON.stringify(getWorkspaceSnapshot("snapshot"));
+  }
+
   function saveWorkspace() {
     const savedAt = new Date().toISOString();
     const workspace = getWorkspaceSnapshot(savedAt);
 
     try {
       window.localStorage.setItem(getWorkspaceStorageKey(project.projectId), JSON.stringify(workspace));
+      setLastSavedWorkspaceJson(getWorkspaceSnapshotJson());
       setFileMenuOpen(false);
       setLatestStatusMessage("Workspace saved locally.");
       onProjectSaved?.({
@@ -322,6 +359,26 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
     } catch {
       setLatestStatusMessage("Workspace could not be saved locally.");
     }
+  }
+
+  function requestBackToLauncher() {
+    if (!workspaceDirty) {
+      onBackToLauncher?.();
+      return;
+    }
+
+    setReturnDialogOpen(true);
+  }
+
+  function saveAndReturnToLauncher() {
+    saveWorkspace();
+    setReturnDialogOpen(false);
+    onBackToLauncher?.();
+  }
+
+  function discardAndReturnToLauncher() {
+    setReturnDialogOpen(false);
+    onBackToLauncher?.();
   }
 
   function exportWorkspace() {
@@ -513,10 +570,19 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
   }
 
   async function submitAiPrompt() {
+    const visiblePrompt = aiPrompt.trim();
+
+    if (visiblePrompt === "/clear") {
+      clearAiOutput();
+      setAiPrompt("");
+      setLatestStatusMessage("AI conversation cleared.");
+      return;
+    }
+
     const attachmentText = buildPromptAttachmentText(aiAttachments);
     const contextText = buildPromptContextText(aiContextTargets);
     const prompt = [
-      aiPrompt.trim(),
+      visiblePrompt,
       contextText ? `Dropped VoxForge context targets:\n${contextText}` : "",
       attachmentText ? `Attached reference files:\n${attachmentText}` : "",
     ]
@@ -530,8 +596,36 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
       return;
     }
 
+    const assistantMessageId = createAiConversationMessageId();
+    const userMessageText = formatUserAiMessageText(
+      visiblePrompt,
+      aiContextTargets,
+      aiAttachments
+    );
+    const conversation = buildAiConversationContext(aiMessages, userMessageText);
+
+    setAiMessages((currentMessages) => [
+      ...currentMessages,
+      {
+        createdAt: new Date().toISOString(),
+        id: createAiConversationMessageId(),
+        role: "user",
+        status: "complete",
+        text: userMessageText,
+      },
+      {
+        createdAt: new Date().toISOString(),
+        id: assistantMessageId,
+        role: "assistant",
+        status: "streaming",
+        text: "...",
+      },
+    ]);
+
+    setAiPrompt("");
     setAiError("");
     setAiOutput("");
+    setAiPreviewState(null);
     setAiStreamState("connecting");
     setLatestStatusMessage("Connecting to OpenInfer through VoxForge server route.");
     const aiSelectionContext = getAiSelectionContext(aiContextTargets, scene);
@@ -544,10 +638,11 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
         },
         body: JSON.stringify({
           prompt,
-          mode: "plan",
+          mode: aiRequestMode,
           providerMode: "openinfer",
+          stream: true,
           context: {
-            mode: "plan",
+            mode: aiRequestMode,
             manualMode: "assist",
             userPrompt: prompt,
             workspace: {
@@ -568,7 +663,7 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
               activeMaterialId,
               activeToolId,
               manualMode: "assist",
-              requestMode: "plan",
+              requestMode: aiRequestMode,
             },
             scene: {
               sceneId: scene.sceneId,
@@ -608,8 +703,10 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
                     targetVersion: selectedObject.version,
                   }
                 : { selection: { type: "scene" } }),
+            conversation,
             availableActions: [
               { type: "createObject" },
+              { type: "setObjectTransform" },
               { type: "setComponentMaterial" },
               { type: "addVoxels" },
               { type: "createLayer" },
@@ -641,10 +738,69 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
       setAiStreamState("streaming");
       setLatestStatusMessage("OpenInfer proposal response received.");
 
-      const planResponse = (await response.json()) as AiPlanResponse;
-      const output = formatAiPlanResponse(planResponse);
+      if (response.body && response.headers.get("Content-Type")?.includes("text/event-stream")) {
+        let streamedText = "";
 
-      setAiOutput(output || planResponse.message || "No proposal text returned.");
+        await readAiPlanEventStream(response.body, {
+          onDelta: (text) => {
+            streamedText += text;
+
+            if (isLikelyJsonResponseStream(streamedText)) {
+              return;
+            }
+
+            setAiMessages((currentMessages) =>
+              updateAiConversationMessage(currentMessages, assistantMessageId, {
+                status: "streaming",
+                text: streamedText,
+              })
+            );
+          },
+          onError: (message) => {
+            throw new Error(message);
+          },
+          onFinal: (planResponse) => {
+            const output = formatAiPlanResponseForUser(planResponse);
+            const message = output || planResponse.message || "No proposal text returned.";
+
+            handleAiPlanFinalResponse(planResponse);
+            setAiOutput(message);
+            setAiMessages((currentMessages) =>
+              updateAiConversationMessage(currentMessages, assistantMessageId, {
+                status: "complete",
+                text: message,
+              })
+            );
+          },
+          onStatus: (status) => {
+            if (status === "streaming") {
+              setAiStreamState("streaming");
+            }
+          },
+          onProgress: (message) => {
+            setLatestStatusMessage(message);
+          },
+        });
+
+        setAiStreamState("complete");
+        setAiAttachments([]);
+        setAiContextTargets([]);
+        setLatestStatusMessage("OpenInfer response complete. No scene changes were applied.");
+        return;
+      }
+
+      const planResponse = (await response.json()) as AiPlanResponse;
+      const output = formatAiPlanResponseForUser(planResponse);
+      handleAiPlanFinalResponse(planResponse);
+      const message = output || planResponse.message || "No proposal text returned.";
+
+      setAiOutput(message);
+      setAiMessages((currentMessages) =>
+        updateAiConversationMessage(currentMessages, assistantMessageId, {
+          status: "complete",
+          text: message,
+        })
+      );
 
       setAiStreamState("complete");
       setAiAttachments([]);
@@ -653,6 +809,12 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
     } catch (error) {
       const message = error instanceof Error ? error.message : "OpenInfer request failed.";
       setAiError(message);
+      setAiMessages((currentMessages) =>
+        updateAiConversationMessage(currentMessages, assistantMessageId, {
+          status: "error",
+          text: message,
+        })
+      );
       setAiStreamState("error");
       setLatestStatusMessage("OpenInfer request failed.");
     }
@@ -660,11 +822,65 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
 
   function clearAiOutput() {
     setAiError("");
+    setAiMessages([]);
     setAiOutput("");
     setAiStreamState("idle");
     setAiAttachments([]);
     setAiContextTargets([]);
+    setAiPreviewState(null);
     setLatestStatusMessage("AI output cleared.");
+  }
+
+  function handleAiPlanFinalResponse(planResponse: AiPlanResponse) {
+    if (planResponse.result?.kind !== "scene_proposal" || !planResponse.validationResult) {
+      setAiPreviewState(null);
+      return;
+    }
+
+    const previewResult = buildAiProposalPreview(scene, planResponse.result.proposal, planResponse.validationResult);
+
+    if (previewResult.status !== "previewable" || !previewResult.proposedScene) {
+      setAiPreviewState(null);
+      setLatestStatusMessage(previewResult.issues[0] ?? "AI proposal cannot be previewed yet.");
+      return;
+    }
+
+    setAiPreviewState({
+      proposalId: planResponse.result.proposal.proposalId,
+      requestId: planResponse.result.proposal.requestId,
+      baseSceneRevision: scene.revision,
+      beforeScene: scene,
+      proposedScene: previewResult.proposedScene,
+      display: "after",
+      summary: planResponse.result.proposal.summary,
+      validationStatus: planResponse.validationResult.status,
+    });
+    setLatestStatusMessage("AI preview ready. Choose before/after, then keep or discard.");
+  }
+
+  function setAiPreviewDisplay(display: "before" | "after") {
+    setAiPreviewState((currentPreview) => currentPreview ? { ...currentPreview, display } : currentPreview);
+  }
+
+  function applyAiPreview() {
+    if (!aiPreviewState) {
+      return;
+    }
+
+    if (scene.revision !== aiPreviewState.baseSceneRevision) {
+      setLatestStatusMessage("AI preview is stale. Regenerate before applying.");
+      return;
+    }
+
+    pushUndoSnapshot();
+    setScene(aiPreviewState.proposedScene);
+    setAiPreviewState(null);
+    setLatestStatusMessage("AI change applied.");
+  }
+
+  function discardAiPreview() {
+    setAiPreviewState(null);
+    setLatestStatusMessage("AI preview discarded.");
   }
 
   async function uploadReferenceFiles(files: FileList | File[], target: "ai" | "references") {
@@ -1394,15 +1610,23 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
       <header className="flex h-11 shrink-0 items-center justify-between border-b border-black bg-zinc-900 px-3 text-[13px] shadow-[inset_0_1px_rgba(255,255,255,0.08)]">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex items-center gap-2 border-r border-white/10 pr-3">
-            <Image
-              alt="VoxForge"
-              className="h-7 w-auto"
-              height={28}
-              priority
-              src="/vf_logo_clean.png"
-              unoptimized
-              width={198}
-            />
+            <button
+              aria-label="Return to project selection"
+              className="transition hover:opacity-80"
+              onClick={requestBackToLauncher}
+              title="Return to project selection"
+              type="button"
+            >
+              <Image
+                alt="VoxForge"
+                className="h-7 w-auto"
+                height={28}
+                priority
+                src="/vf_logo_clean.png"
+                unoptimized
+                width={198}
+              />
+            </button>
           </div>
           <nav className="hidden items-center gap-0.5 md:flex">
             {menuItems.map((item) => (
@@ -1658,7 +1882,7 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
                 onVoxelPointerOut={() => setHoveredVoxelHit(null)}
                 onVoxelPointerOver={setHoveredVoxelHit}
                 hoverPreview={viewportPreview}
-                scene={scene}
+                scene={visibleScene}
                 selectedComponentId={selectedComponent?.componentId}
                 selectedObjectId={selectedObject?.objectId}
                 selectedVoxelId={selectedVoxel?.voxelId}
@@ -1666,6 +1890,43 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
                 showGrid={showGrid}
               />
             </div>
+            {aiPreviewState ? (
+              <div className="absolute left-3 top-3 z-20 flex items-center gap-2 border border-sky-300/25 bg-zinc-950/90 p-2 text-xs shadow-2xl shadow-black/40">
+                <span className="font-semibold uppercase tracking-[0.12em] text-sky-200">AI Preview</span>
+                {(["before", "after"] as const).map((display) => (
+                  <button
+                    className={`border px-2 py-1 font-semibold capitalize transition ${
+                      aiPreviewState.display === display
+                        ? "border-zinc-100 bg-zinc-100 text-zinc-950"
+                        : "border-white/10 bg-zinc-900 text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
+                    }`}
+                    key={display}
+                    onClick={() => setAiPreviewDisplay(display)}
+                    type="button"
+                  >
+                    {display}
+                  </button>
+                ))}
+                <button
+                  aria-label="Keep AI preview"
+                  className="border border-emerald-300/40 bg-emerald-500/15 px-2 py-1 font-bold text-emerald-100 transition hover:bg-emerald-500 hover:text-white"
+                  onClick={applyAiPreview}
+                  title="Keep AI preview"
+                  type="button"
+                >
+                  ✓
+                </button>
+                <button
+                  aria-label="Discard AI preview"
+                  className="border border-red-300/40 bg-red-500/15 px-2 py-1 font-bold text-red-100 transition hover:bg-red-500 hover:text-white"
+                  onClick={discardAiPreview}
+                  title="Discard AI preview"
+                  type="button"
+                >
+                  ×
+                </button>
+              </div>
+            ) : null}
           </div>
           ) : activeWorkspaceTab === "references" ? (
           <div
@@ -1742,31 +2003,64 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
           <section className={`${aiPanelCollapsed ? "shrink-0" : "min-h-0 flex-1"} flex flex-col overflow-hidden border border-white/10 bg-zinc-950/45`}>
             <PanelSectionHeader
               collapsed={aiPanelCollapsed}
-              meta={aiStreamState === "streaming" ? "streaming" : "server-side"}
+              meta={aiRequestMode}
               onToggle={() => togglePanel("ai")}
               title="AI Assistance"
             />
             {aiPanelCollapsed ? null : (
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-3 text-xs">
+              <div className="grid grid-cols-2 gap-1 border border-white/10 bg-black/30 p-1">
+                {(["plan", "build"] as const).map((mode) => (
+                  <button
+                    className={`px-2 py-1.5 font-semibold uppercase tracking-[0.1em] transition ${
+                      aiRequestMode === mode
+                        ? "bg-zinc-100 text-zinc-950"
+                        : "bg-zinc-900 text-zinc-500 hover:bg-white/5 hover:text-zinc-200"
+                    }`}
+                    disabled={aiStreamState === "connecting" || aiStreamState === "streaming"}
+                    key={mode}
+                    onClick={() => {
+                      setAiRequestMode(mode);
+                      setAiPreviewState(null);
+                    }}
+                    type="button"
+                  >
+                    {mode}
+                  </button>
+                ))}
+              </div>
               <div className="flex min-h-0 flex-1 flex-col border border-white/10 bg-black/30 p-3 text-zinc-500">
-                <span
-                  className={`mb-2 font-mono text-[10px] uppercase tracking-[0.1em] ${
-                    aiStreamState === "error"
-                      ? "text-red-300"
-                      : aiStreamState === "streaming" || aiStreamState === "connecting"
-                        ? "text-amber-300"
-                        : aiStreamState === "complete"
-                          ? "text-emerald-300"
-                          : "text-zinc-600"
-                  }`}
-                >
-                  {aiStreamState}
-                </span>
-                <div className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-5 text-zinc-300">
-                  {aiError ? (
+                <div className="min-h-0 flex-1 overflow-auto text-[12px] leading-5 text-zinc-300">
+                  {aiMessages.length > 0 ? (
+                    <div className="space-y-2">
+                      {aiMessages.map((message) => (
+                        <div
+                          className={`flex ${message.role === "user" ? "justify-end" : "justify-start"}`}
+                          key={message.id}
+                        >
+                          <div
+                            className={`max-w-[92%] border px-2.5 py-2 ${
+                              message.role === "user"
+                                ? "border-zinc-200/20 bg-zinc-100 text-zinc-950"
+                                : message.status === "error"
+                                  ? "border-red-400/25 bg-red-950/30 text-red-200"
+                                  : "border-white/10 bg-zinc-900/80 text-zinc-300"
+                            }`}
+                          >
+                            <div className="mb-1 font-mono text-[9px] uppercase tracking-[0.12em] opacity-60">
+                              {message.role === "user" ? "You" : "OpenInfer"}
+                            </div>
+                            {message.role === "user" ? (
+                              <p className="whitespace-pre-wrap break-words">{message.text}</p>
+                            ) : (
+                              <FormattedAiText text={message.text} />
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : aiError ? (
                     <span className="text-red-300">{aiError}</span>
-                  ) : aiOutput ? (
-                    aiOutput
                   ) : (
                     <div className="space-y-2 pt-1" aria-hidden="true">
                       <div className="h-2 w-4/5 bg-zinc-800" />
@@ -1774,9 +2068,6 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
                       <div className="h-2 w-3/4 bg-zinc-800" />
                     </div>
                   )}
-                  {aiStreamState === "connecting" || aiStreamState === "streaming" ? (
-                    <span className="text-amber-300">▌</span>
-                  ) : null}
                 </div>
               </div>
 
@@ -1829,7 +2120,7 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
                   onClick={submitAiPrompt}
                   type="button"
                 >
-                  Send
+                  {aiRequestMode === "build" ? "Build Proposal" : "Send"}
                 </button>
                 <button
                   className="border border-white/10 bg-zinc-900 px-3 py-2 font-semibold text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200 disabled:text-zinc-700"
@@ -1964,6 +2255,53 @@ export function EditorShell({ onProjectSaved, project }: EditorShellProps) {
             </section>
         </aside>
       </main>
+      {returnDialogOpen ? (
+        <div
+          aria-labelledby="return-launcher-title"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 px-4"
+          role="dialog"
+        >
+          <div className="w-full max-w-md border border-white/15 bg-zinc-950 shadow-2xl shadow-black/60">
+            <div className="border-b border-white/10 bg-zinc-900 px-4 py-3">
+              <h2
+                className="text-[11px] font-semibold uppercase tracking-[0.16em] text-zinc-200"
+                id="return-launcher-title"
+              >
+                Save Before Leaving?
+              </h2>
+            </div>
+            <div className="space-y-4 p-4 text-sm text-zinc-300">
+              <p className="leading-6 text-zinc-400">
+                This workspace has unsaved local changes. Save them before returning to the project selection screen?
+              </p>
+              <div className="grid grid-cols-3 gap-2 text-xs font-semibold">
+                <button
+                  className="border border-white/10 bg-zinc-900 px-3 py-2 text-zinc-500 transition hover:bg-white/5 hover:text-zinc-200"
+                  onClick={() => setReturnDialogOpen(false)}
+                  type="button"
+                >
+                  Cancel
+                </button>
+                <button
+                  className="border border-red-400/40 bg-red-950/40 px-3 py-2 text-red-100 transition hover:bg-red-500/20"
+                  onClick={discardAndReturnToLauncher}
+                  type="button"
+                >
+                  Don&apos;t Save
+                </button>
+                <button
+                  className="border border-zinc-100 bg-zinc-100 px-3 py-2 text-zinc-950 transition hover:bg-white"
+                  onClick={saveAndReturnToLauncher}
+                  type="button"
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {paletteDialogSlot ? (
         <div
           aria-labelledby="palette-color-title"
@@ -2077,82 +2415,315 @@ function formatVec3(value: [number, number, number] | undefined) {
   return value ? `[${value.join(", ")}]` : "No position";
 }
 
-function formatAiPlanResponse(response: AiPlanResponse): string {
-  if (response.result?.kind === "assistant_message") {
-    return [response.result.message, "", "No scene proposal was created."].join("\n");
-  }
-
-  const proposal = response.proposal;
-  const lines = [
-    `Generation: ${response.generationStatus ?? "unknown"}`,
-    `Validation: ${proposal.validationStatus}`,
-    "",
-    proposal.summary,
-  ];
-
-  if (proposal.warnings.length > 0) {
-    lines.push("", "Warnings:", ...proposal.warnings.map((warning) => `- ${warning}`));
-  }
-
-  if (proposal.nonExecutableNotes.length > 0) {
-    lines.push("", "Notes:", ...proposal.nonExecutableNotes.map((note) => `- ${note}`));
-  }
-
-  if (proposal.affectedTargets.length > 0) {
-    lines.push("", "Affected targets:", ...proposal.affectedTargets.map((target) => `- ${formatAiTarget(target)}`));
-  }
-
-  if (proposal.operations.length > 0) {
-    lines.push(
-      "",
-      "Operations:",
-      ...proposal.operations.map((operation) => {
-        const confirmation = operation.requiresUserConfirmation ? "confirm" : "no confirm";
-        const destructive = operation.destructive ? "destructive" : "non-destructive";
-
-        return `- ${operation.type} / ${destructive} / ${confirmation}: ${operation.reason}`;
-      }),
-    );
-  }
-
-  if (response.validationResult?.issues.length) {
-    lines.push(
-      "",
-      "Validation issues:",
-      ...response.validationResult.issues.map((issue) => {
-        const operation = issue.operationId ? ` / ${issue.operationId}` : "";
-        return `- ${issue.severity}${operation}: ${issue.message}`;
-      }),
-    );
-  }
-
-  if (response.parseResult?.status === "parse_error" && response.rawModelText) {
-    lines.push("", "Raw output:", response.rawModelText);
-  }
-
-  return lines.filter((line) => line !== undefined && line !== null).join("\n");
+function createAiConversationMessageId() {
+  return `ai_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 }
 
-function formatAiTarget(target: AiPlanResponse["proposal"]["affectedTargets"][number]): string {
-  const parts: string[] = [target.kind];
+function formatUserAiMessageText(
+  prompt: string,
+  contextTargets: AiPromptContextTarget[],
+  attachments: ReferenceAsset[]
+) {
+  const details = [
+    prompt,
+    contextTargets.length > 0
+      ? `Context: ${contextTargets.map(getAiContextLabel).join(", ")}`
+      : "",
+    attachments.length > 0
+      ? `Attachments: ${attachments.map((attachment) => attachment.name).join(", ")}`
+      : "",
+  ].filter(Boolean);
 
-  if (target.objectId) {
-    parts.push(target.objectId);
+  return details.join("\n");
+}
+
+function updateAiConversationMessage(
+  messages: AiConversationMessage[],
+  messageId: string,
+  update: Pick<AiConversationMessage, "status" | "text">
+) {
+  return messages.map((message) =>
+    message.id === messageId ? { ...message, ...update } : message
+  );
+}
+
+function buildAiConversationContext(
+  messages: AiConversationMessage[],
+  currentUserMessage: string
+) {
+  return [
+    ...messages
+      .filter((message) => message.role === "user" || message.role === "assistant")
+      .slice(-8)
+      .map((message) => ({
+        role: message.role === "user" ? "user" as const : "assistant" as const,
+        content: message.text,
+      })),
+    { role: "user" as const, content: currentUserMessage },
+  ];
+}
+
+function isLikelyJsonResponseStream(text: string) {
+  const trimmed = text.trimStart();
+
+  if (!trimmed) {
+    return false;
   }
 
-  if (target.componentId) {
-    parts.push(target.componentId);
+  return trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.startsWith("```");
+}
+
+async function readAiPlanEventStream(
+  stream: ReadableStream<Uint8Array>,
+  handlers: {
+    onDelta: (text: string) => void;
+    onError: (message: string) => void;
+    onFinal: (response: AiPlanResponse) => void;
+    onProgress: (message: string) => void;
+    onStatus: (status: string) => void;
+  },
+) {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+
+      if (done) {
+        break;
+      }
+
+      buffer += decoder.decode(value, { stream: true });
+      const events = buffer.split(/\r?\n\r?\n/);
+      buffer = events.pop() ?? "";
+
+      for (const eventText of events) {
+        handleAiPlanEvent(eventText, handlers);
+      }
+    }
+
+    buffer += decoder.decode();
+
+    if (buffer.trim()) {
+      handleAiPlanEvent(buffer, handlers);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function handleAiPlanEvent(
+  eventText: string,
+  handlers: {
+    onDelta: (text: string) => void;
+    onError: (message: string) => void;
+    onFinal: (response: AiPlanResponse) => void;
+    onProgress: (message: string) => void;
+    onStatus: (status: string) => void;
+  },
+) {
+  const lines = eventText.split(/\r?\n/);
+  const event = lines.find((line) => line.startsWith("event:"))?.slice(6).trim() ?? "message";
+  const data = lines
+    .filter((line) => line.startsWith("data:"))
+    .map((line) => line.slice(5).trimStart())
+    .join("\n");
+
+  if (!data) {
+    return;
   }
 
-  if (target.layerId) {
-    parts.push(target.layerId);
+  const parsed = JSON.parse(data) as unknown;
+
+  if (event === "status" && isObjectWithString(parsed, "status")) {
+    if (isObjectWithString(parsed, "message")) {
+      handlers.onProgress(parsed.message);
+    }
+    handlers.onStatus(parsed.status);
+    return;
   }
 
-  if (target.voxelId) {
-    parts.push(target.voxelId);
+  if (event === "progress" && isObjectWithString(parsed, "message")) {
+    handlers.onProgress(parsed.message);
+    return;
   }
 
-  return parts.join(" / ");
+  if (event === "delta" && isObjectWithString(parsed, "text")) {
+    handlers.onDelta(parsed.text);
+    return;
+  }
+
+  if (event === "final") {
+    handlers.onFinal(parsed as AiPlanResponse);
+    return;
+  }
+
+  if (event === "error") {
+    const message = isObjectWithString(parsed, "message") ? parsed.message : "AI stream failed.";
+    handlers.onError(message);
+  }
+}
+
+function FormattedAiText({ text }: { text: string }) {
+  const blocks = parseFormattedBlocks(text);
+
+  return (
+    <div className="space-y-2">
+      {blocks.map((block, index) => {
+        if (block.type === "heading") {
+          return (
+            <div className="pt-1 text-[11px] font-semibold uppercase tracking-[0.12em] text-zinc-100" key={index}>
+              {renderInlineFormattedText(block.text)}
+            </div>
+          );
+        }
+
+        if (block.type === "bullet") {
+          return (
+            <ul className="space-y-1 pl-4 text-zinc-300" key={index}>
+              {block.items.map((item, itemIndex) => (
+                <li className="list-disc" key={itemIndex}>{renderInlineFormattedText(item)}</li>
+              ))}
+            </ul>
+          );
+        }
+
+        if (block.type === "numbered") {
+          return (
+            <ol className="space-y-1 pl-4 text-zinc-300" key={index}>
+              {block.items.map((item, itemIndex) => (
+                <li className="list-decimal" key={itemIndex}>{renderInlineFormattedText(item)}</li>
+              ))}
+            </ol>
+          );
+        }
+
+        if (block.type === "code") {
+          return (
+            <pre className="overflow-auto border border-white/10 bg-black/45 p-2 font-mono text-[11px] text-zinc-300" key={index}>
+              <code>{block.text}</code>
+            </pre>
+          );
+        }
+
+        return (
+          <p className="text-zinc-300" key={index}>
+            {renderInlineFormattedText(block.text)}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+type FormattedBlock =
+  | { type: "paragraph"; text: string }
+  | { type: "heading"; text: string }
+  | { type: "bullet"; items: string[] }
+  | { type: "numbered"; items: string[] }
+  | { type: "code"; text: string };
+
+function parseFormattedBlocks(text: string): FormattedBlock[] {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const blocks: FormattedBlock[] = [];
+  let paragraph: string[] = [];
+  let codeLines: string[] | null = null;
+
+  function flushParagraph() {
+    if (paragraph.length > 0) {
+      blocks.push({ type: "paragraph", text: paragraph.join(" ") });
+      paragraph = [];
+    }
+  }
+
+  for (const line of lines) {
+    if (line.trim().startsWith("```")) {
+      if (codeLines) {
+        blocks.push({ type: "code", text: codeLines.join("\n") });
+        codeLines = null;
+      } else {
+        flushParagraph();
+        codeLines = [];
+      }
+      continue;
+    }
+
+    if (codeLines) {
+      codeLines.push(line);
+      continue;
+    }
+
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      flushParagraph();
+      continue;
+    }
+
+    if (/^#{1,3}\s+/.test(trimmed)) {
+      flushParagraph();
+      blocks.push({ type: "heading", text: trimmed.replace(/^#{1,3}\s+/, "") });
+      continue;
+    }
+
+    if (/^[-*]\s+/.test(trimmed)) {
+      flushParagraph();
+      const previous = blocks.at(-1);
+      const item = trimmed.replace(/^[-*]\s+/, "");
+
+      if (previous?.type === "bullet") {
+        previous.items.push(item);
+      } else {
+        blocks.push({ type: "bullet", items: [item] });
+      }
+      continue;
+    }
+
+    if (/^\d+\.\s+/.test(trimmed)) {
+      flushParagraph();
+      const previous = blocks.at(-1);
+      const item = trimmed.replace(/^\d+\.\s+/, "");
+
+      if (previous?.type === "numbered") {
+        previous.items.push(item);
+      } else {
+        blocks.push({ type: "numbered", items: [item] });
+      }
+      continue;
+    }
+
+    paragraph.push(trimmed);
+  }
+
+  flushParagraph();
+
+  if (codeLines) {
+    blocks.push({ type: "code", text: codeLines.join("\n") });
+  }
+
+  return blocks;
+}
+
+function renderInlineFormattedText(text: string) {
+  const parts = text.split(/(`[^`]+`)/g);
+
+  return parts.map((part, index) => {
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 1) {
+      return (
+        <code className="border border-white/10 bg-black/40 px-1 py-0.5 font-mono text-[11px] text-zinc-100" key={index}>
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+
+    return <span key={index}>{part}</span>;
+  });
+}
+
+function isObjectWithString(value: unknown, key: string): value is Record<string, string> {
+  return Boolean(value && typeof value === "object" && key in value && typeof (value as Record<string, unknown>)[key] === "string");
 }
 
 function getSelectedObjectPreview(
@@ -2554,8 +3125,8 @@ function isHttpUrl(value: string): boolean {
 function imageNameFromUrl(value: string): string {
   try {
     const url = new URL(value);
-    const fileName = url.pathname.split("/").filter(Boolean).at(-1);
-    return fileName ? decodeURIComponent(fileName) : "Image Reference";
+    const referenceName = url.pathname.split("/").filter(Boolean).at(-1);
+    return referenceName ? decodeURIComponent(referenceName) : "Image Reference";
   } catch {
     return "Image Reference";
   }

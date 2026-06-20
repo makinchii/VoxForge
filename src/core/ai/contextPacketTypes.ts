@@ -18,9 +18,15 @@ export type AiContextPacket = {
   scene: AiSceneSummary;
   selection: AiSelectionContext;
   selectedTarget?: AiSelectedTargetDetail;
+  conversation?: AiConversationTurn[];
   availableActions: AiAvailableAction[];
   availableTemplates: AiAvailableTemplate[];
   constraints: AiConstraints;
+};
+
+export type AiConversationTurn = {
+  role: "user" | "assistant";
+  content: string;
 };
 
 export type AiWorkspaceContext = {

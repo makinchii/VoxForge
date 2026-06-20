@@ -60,11 +60,11 @@ VoxForge agent routes:
 
 The `/api/openinfer/*` routes are provider adapters. They should handle OpenInfer request formatting, authentication, streaming, and provider-specific response parsing.
 
-The `/api/agent/*` routes are VoxForge-specific. They should build prompts, summarize scenes, include selection/scope, list available actions/templates, call OpenInfer through the provider layer, parse JSON patches, validate patch shape, and return validated proposals or validation errors.
+The `/api/agent/*` routes are VoxForge-specific. They should build prompts, summarize scenes, include selection/scope, list available actions/templates, call OpenInfer through the provider layer, distinguish assistant messages from scene proposals, parse JSON patches, validate patch shape, and return validated proposals or validation errors.
 
 First-pass provider target: keep `/api/openinfer/text` as generic provider infrastructure. The browser should call VoxForge routes only when the UI integration pass is ready; it must not call OpenInfer directly.
 
-First-pass agent target: `/api/agent/plan` is VoxForge-owned proposal infrastructure. It returns non-executing proposal envelopes with `executable: false`. In scaffold mode it returns a deterministic empty proposal. In OpenInfer mode it calls OpenInfer server-side, parses strict JSON model output, and validates the proposal for display only. It does not execute operations or mutate scenes.
+First-pass agent target: `/api/agent/plan` is VoxForge-owned proposal infrastructure. It returns normal assistant messages for non-scene requests and non-executing proposal envelopes with `executable: false` for scene edits. In scaffold mode it returns a deterministic empty proposal. In OpenInfer mode it calls OpenInfer server-side, parses strict JSON model output, and validates scene proposals for display only. It does not execute operations or mutate scenes.
 
 Route responsibilities:
 

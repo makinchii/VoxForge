@@ -318,7 +318,14 @@ export default function Home() {
   }
 
   if (appMode === "editor") {
-    return <EditorShell key={selectedProject.projectId} onProjectSaved={handleProjectSaved} project={selectedProject} />;
+    return (
+      <EditorShell
+        key={selectedProject.projectId}
+        onBackToLauncher={() => setAppMode("launcher")}
+        onProjectSaved={handleProjectSaved}
+        project={selectedProject}
+      />
+    );
   }
 
   return (

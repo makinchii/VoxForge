@@ -1,5 +1,6 @@
 import type { AiContextPacket } from "./contextPacketTypes";
 import type { AiProviderName, AiRequestMode } from "./aiModeTypes";
+import type { AiProposalPreviewResult } from "./aiPreviewBuilder";
 import type { AiGenerationStatus, AiProposalParseResult, AiProviderErrorMetadata } from "./proposalParseTypes";
 import type { AiProposalDraft } from "./proposalTypes";
 import type { AiProposalValidationResult } from "./proposalValidationTypes";
@@ -11,6 +12,7 @@ export type AiPlanRequest = {
   mode?: AiRequestMode;
   providerMode?: AiPlanProviderMode;
   requestId?: string;
+  stream?: boolean;
   context?: Partial<AiContextPacket>;
 };
 
@@ -52,6 +54,8 @@ export type AiPlanResponse = {
   rawModelText?: string;
   parseResult?: AiProposalParseResult;
   validationResult?: AiProposalValidationResult;
+  previewResult?: Omit<AiProposalPreviewResult, "proposedScene">;
+  applyState?: "not_applicable" | "preview_ready" | "blocked";
   providerError?: AiProviderErrorMetadata;
   message: string;
 };

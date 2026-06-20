@@ -100,8 +100,8 @@ function normalizeParsedProposal(value: unknown): { proposal: AiProposalDraft } 
     return { error: "Parsed proposal provider must be OpenInfer." };
   }
 
-  if (value.mode !== "plan") {
-    return { error: "Parsed proposal mode must be plan." };
+  if (value.mode !== "plan" && value.mode !== "build") {
+    return { error: "Parsed proposal mode must be plan or build." };
   }
 
   if (!isRequiredString(value.proposalId)) {
@@ -128,7 +128,9 @@ function normalizeParsedProposal(value: unknown): { proposal: AiProposalDraft } 
     return { error: "Parsed proposal warnings must be an array of strings." };
   }
 
-  if (!isStringArray(value.nonExecutableNotes)) {
+  const nonExecutableNotes = normalizeStringArray(value.nonExecutableNotes);
+
+  if (!nonExecutableNotes) {
     return { error: "Parsed proposal nonExecutableNotes must be an array of strings." };
   }
 
@@ -140,7 +142,9 @@ function normalizeParsedProposal(value: unknown): { proposal: AiProposalDraft } 
     return { error: "Parsed proposal scope is invalid." };
   }
 
-  if (!isObjectArray(value.affectedTargets)) {
+  const affectedTargets = normalizeTargetRefs(value.affectedTargets);
+
+  if (!affectedTargets) {
     return { error: "Parsed proposal affectedTargets must be an array of objects." };
   }
 
@@ -148,11 +152,20 @@ function normalizeParsedProposal(value: unknown): { proposal: AiProposalDraft } 
     return { error: "Parsed proposal operations must be an array of objects." };
   }
 
-  if (!isStringArray(value.requiredValidation)) {
+  const requiredValidation = value.requiredValidation === undefined
+    ? []
+    : normalizeStringArray(value.requiredValidation);
+
+  if (!requiredValidation) {
     return { error: "Parsed proposal requiredValidation must be an array of strings." };
   }
 
-  if (!isProposalPreview(value.preview)) {
+  const operations = normalizeOperations(value.operations);
+  const preview = isProposalPreview(value.preview)
+    ? value.preview
+    : createDefaultPreview(operations);
+
+  if (!isProposalPreview(preview)) {
     return { error: "Parsed proposal preview is invalid." };
   }
 
@@ -166,7 +179,12 @@ function normalizeParsedProposal(value: unknown): { proposal: AiProposalDraft } 
 
   const proposal = {
     ...value,
+    affectedTargets,
     executable: false,
+    nonExecutableNotes,
+    operations,
+    preview,
+    requiredValidation,
     validationStatus: "not_validated",
     validationIssues: Array.isArray(value.validationIssues) ? value.validationIssues : [],
   } as AiProposalDraft & { acceptedAt?: unknown; appliedAt?: unknown };
@@ -257,6 +275,68 @@ function isRequiredString(value: unknown): value is string {
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function normalizeStringArray(value: unknown): string[] | null {
+  if (typeof value === "string") {
+    return [value];
+  }
+
+  return isStringArray(value) ? value : null;
+}
+
+function normalizeTargetRefs(value: unknown): Record<string, unknown>[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+
+  return value.map((target) => {
+    if (typeof target === "string") {
+      return { kind: "object", objectId: target };
+    }
+
+    return isObject(target) && !Array.isArray(target) ? target : null;
+  }).filter((target): target is Record<string, unknown> => target !== null);
+}
+
+function normalizeOperations(operations: Record<string, unknown>[]): Record<string, unknown>[] {
+  return operations.map((operation) => {
+    const affectedTargets = normalizeTargetRefs(operation.affectedTargets) ?? [];
+    const nextOperation: Record<string, unknown> = {
+      ...operation,
+      affectedTargets,
+    };
+
+    if (operation.type === "addVoxels" && operation.ownershipMode === "user") {
+      nextOperation.ownershipMode = typeof operation.objectId === "string" && typeof operation.componentId === "string"
+        ? "object_component"
+        : "scene_layer";
+    }
+
+    if (operation.type === "addVoxels" && nextOperation.ownershipMode === "scene_layer" && typeof operation.layerId !== "string") {
+      nextOperation.layerId = "layer_default";
+    }
+
+    return nextOperation;
+  });
+}
+
+function createDefaultPreview(operations: Record<string, unknown>[]): AiProposalPreview {
+  const estimatedVoxelChanges = operations.reduce((total, operation) => {
+    if (operation.type === "addVoxels" && Array.isArray(operation.voxels)) {
+      return total + operation.voxels.length;
+    }
+
+    return total;
+  }, 0);
+
+  return {
+    risk: "low",
+    confidence: 0.7,
+    estimatedVoxelChanges,
+    destructiveChange: operations.some((operation) => operation.destructive === true),
+    requiresUserConfirmation: operations.some((operation) => operation.requiresUserConfirmation === true),
+  };
 }
 
 function isObjectArray(value: unknown): value is Record<string, unknown>[] {

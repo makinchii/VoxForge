@@ -92,7 +92,11 @@ The model must never receive secrets or unrelated/private state.
 
 ## Model Output
 
-The model may return a proposal draft only.
+The model may return either a normal assistant message or a proposal draft.
+
+Assistant messages are for chat, help, clarifications, prompt echo/print requests, unsupported requests, and other non-scene tasks. They do not contain operations and do not enter proposal validation.
+
+Proposal drafts are for scene edits only.
 
 - Natural language summary.
 - Assumptions.

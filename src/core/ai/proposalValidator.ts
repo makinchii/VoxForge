@@ -241,7 +241,11 @@ function validateVoxelOperationTarget(
   }
 
   if (operation.ownershipMode === "scene_layer") {
-    if (typeof operation.layerId !== "string" || !context.scene.layers?.some((layer) => layer.layerId === operation.layerId)) {
+    if (typeof operation.layerId !== "string") {
+      addIssue(issues, "target_missing", "blocked", "Voxel operation target layer does not exist.", { operationId });
+    }
+
+    if (context.scene.layers && !context.scene.layers.some((layer) => layer.layerId === operation.layerId)) {
       addIssue(issues, "target_missing", "blocked", "Voxel operation target layer does not exist.", { operationId });
     }
   }

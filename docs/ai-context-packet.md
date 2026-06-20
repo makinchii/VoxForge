@@ -43,6 +43,7 @@ The packet must not include:
 
 The model should eventually return:
 
+- JSON `assistant_message` for normal chat, help, clarification, or non-scene requests.
 - JSON `ai_proposal` with `executable: false`.
 - Summary.
 - Assumptions.
@@ -54,6 +55,8 @@ The model should eventually return:
 - Preview metadata for risk, estimated voxel changes, destructive changes, and confirmation requirements.
 
 Plan Mode previews proposals first. Build Mode remains future-only and must still require app-side validation before mutation. AI never directly mutates the scene.
+
+Normal assistant messages are not proposals and should not show proposal validation state. Scene proposals continue through parse, validation, and future preview/apply gates.
 
 The app remains responsible for validation, preview, acceptance, rejection, history, undo, and any eventual patch execution. User edits and accepted AI edits should eventually share the same history and undo system.
 

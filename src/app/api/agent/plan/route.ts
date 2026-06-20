@@ -5,6 +5,7 @@ import type { AiProposalParseResult } from "@/core/ai/proposalParseTypes";
 import { parseAiModelResponse } from "@/core/ai/proposalParser";
 import type { AiProposalDraft } from "@/core/ai/proposalTypes";
 import type { AiRequiredValidationCheck } from "@/core/ai/proposalValidationTypes";
+import { defaultMaterials } from "@/core/materials/defaultMaterials";
 import { validateAiProposalDraft } from "@/core/ai/proposalValidator";
 import { buildOpenInferProposalPrompt } from "@/lib/openinfer/proposalPrompt";
 import {
@@ -19,6 +20,7 @@ type PlanRouteBody = {
   mode?: unknown;
   providerMode?: unknown;
   requestId?: unknown;
+  stream?: unknown;
   context?: unknown;
 };
 
@@ -65,6 +67,7 @@ export async function POST(request: Request): Promise<Response> {
   const requestIntent = classifyAiRequestIntent(parsed.request.prompt);
 
   const proposal = createScaffoldProposal({
+    mode: parsed.request.mode ?? "plan",
     requestId,
     model: providerConfig.model,
     sceneId,
@@ -97,113 +100,47 @@ export async function POST(request: Request): Promise<Response> {
         sceneId,
         sceneRevision,
       });
-      const prompt = buildOpenInferProposalPrompt(context, { requestIntent });
-      const textStream = await streamOpenInferText({
+      const deterministicResponse = createDeterministicPlanResponse({
+        context,
+        proposal,
+        providerConfig,
+        prompt: parsed.request.prompt,
+      });
+
+      if (deterministicResponse) {
+        return parsed.request.stream
+          ? createStreamingFinalResponse(deterministicResponse)
+          : Response.json(deterministicResponse, { headers: { "Cache-Control": "no-store" } });
+      }
+
+      const prompt = buildOpenInferProposalPrompt(context, { mode: parsed.request.mode ?? "plan", requestIntent });
+      const openInferRequest = {
         input: prompt,
         temperature: 0.2,
-        max_output_tokens: 1400,
-      });
-      const rawModelText = await readTextStream(textStream);
-      const parsedModelResponse = parseAiModelResponse(rawModelText);
+        max_output_tokens: 3600,
+      };
 
-      if (parsedModelResponse.kind === "assistant_message") {
-        return Response.json(
-          createPlanResponse({
-            providerConfig,
-            proposal,
-            generationStatus: "assistant_message",
-            rawModelText,
-            result: {
-              kind: "assistant_message",
-              message: parsedModelResponse.message,
-              reason: parsedModelResponse.reason,
-              rawModelText,
-            },
-            message: parsedModelResponse.message,
-          }),
-          { headers: { "Cache-Control": "no-store" } },
-        );
-      }
-
-      const { parseResult } = parsedModelResponse;
-      const parsedProposal = parseResult.status === "parsed_not_validated" ? parseResult.proposal : undefined;
-
-      if (parsedProposal) {
-        const validationResult = validateAiProposalDraft(parsedProposal, context);
-        const validatedProposal: AiProposalDraft = {
-          ...parsedProposal,
-          executable: false,
-          validationStatus: validationResult.status,
-          validationIssues: validationResult.issues,
-        };
-
-        return Response.json(
-          createPlanResponse({
-            providerConfig,
-            proposal: validatedProposal,
-            generationStatus: "validated",
-            rawModelText,
-            parseResult: {
-              ...parseResult,
-              proposal: validatedProposal,
-            },
-            validationResult,
-            result: {
-              kind: "scene_proposal",
-              proposal: validatedProposal,
-              parseResult: {
-                ...parseResult,
-                proposal: validatedProposal,
-              },
-              validationResult,
-              rawModelText,
-            },
-            message: "OpenInfer proposal parsed and validated for display only. No scene changes were applied.",
-          }),
-          { headers: { "Cache-Control": "no-store" } },
-        );
-      }
-
-      if (requestIntent === "assistant") {
-        const assistantMessage = extractAssistantMessageFromMalformedOutput(rawModelText);
-
-        return Response.json(
-          createPlanResponse({
-            providerConfig,
-            proposal,
-            generationStatus: "assistant_message",
-            rawModelText,
-            result: {
-              kind: "assistant_message",
-              message: assistantMessage,
-              reason: "non_scene_request",
-              rawModelText,
-            },
-            message: assistantMessage,
-          }),
-          { headers: { "Cache-Control": "no-store" } },
-        );
-      }
-
-      const responseProposal = createRawOutputProposal(proposal, parseResult.status);
-
-      return Response.json(
-        createPlanResponse({
+      if (parsed.request.stream) {
+        return createStreamingPlanResponse({
+          context,
+          openInferRequest,
+          proposal,
           providerConfig,
-          proposal: responseProposal,
-          generationStatus: "parse_error",
-          rawModelText,
-          parseResult,
-          result: {
-            kind: "scene_proposal",
-            proposal: responseProposal,
-            parseResult,
-            rawModelText,
-          },
-          message: "OpenInfer raw output could not be parsed as a proposal. No scene changes were applied.",
-        }),
-        { headers: { "Cache-Control": "no-store" } },
-      );
+          requestIntent,
+        });
+      }
+
+      const textStream = await streamOpenInferText(openInferRequest);
+      const rawModelText = await readTextStream(textStream);
+      const planResponse = createFinalModelResponse({
+        context,
+        proposal,
+        providerConfig,
+        rawModelText,
+        requestIntent,
+      });
+
+      return Response.json(planResponse, { headers: { "Cache-Control": "no-store" } });
     } catch (error) {
       const providerError = {
         provider: "OpenInfer" as const,
@@ -242,6 +179,7 @@ export async function POST(request: Request): Promise<Response> {
 function createScaffoldProposal({
   requestId,
   model,
+  mode,
   sceneId,
   sceneRevision,
   scope,
@@ -249,6 +187,7 @@ function createScaffoldProposal({
 }: {
   requestId: string;
   model: string;
+  mode: AiRequestMode;
   sceneId: string;
   sceneRevision: number;
   scope: AiEditScope;
@@ -260,7 +199,7 @@ function createScaffoldProposal({
     requestId,
     provider: "OpenInfer",
     model,
-    mode: "plan",
+    mode,
     executable: false,
     summary,
     assumptions: [
@@ -322,6 +261,8 @@ function createPlanResponse({
   rawModelText,
   parseResult,
   validationResult,
+  previewResult,
+  applyState,
   result,
   providerError,
   message,
@@ -343,9 +284,458 @@ function createPlanResponse({
     rawModelText,
     parseResult,
     validationResult,
+    previewResult,
+    applyState,
     providerError,
     message,
   };
+}
+
+function createFinalModelResponse({
+  context,
+  proposal,
+  providerConfig,
+  rawModelText,
+  requestIntent,
+}: {
+  context: AiContextPacket;
+  proposal: AiProposalDraft;
+  providerConfig: ReturnType<typeof getOpenInferConfig>;
+  rawModelText: string;
+  requestIntent: AiRequestIntent;
+}): AiPlanResponse {
+  const parsedModelResponse = parseAiModelResponse(rawModelText);
+
+  if (parsedModelResponse.kind === "assistant_message") {
+    return createPlanResponse({
+      providerConfig,
+      proposal,
+      generationStatus: "assistant_message",
+      rawModelText,
+      result: {
+        kind: "assistant_message",
+        message: parsedModelResponse.message,
+        reason: parsedModelResponse.reason,
+        rawModelText,
+      },
+      message: parsedModelResponse.message,
+    });
+  }
+
+  const { parseResult } = parsedModelResponse;
+  const parsedProposal = parseResult.status === "parsed_not_validated" ? parseResult.proposal : undefined;
+
+  if (parsedProposal) {
+    const validationResult = validateAiProposalDraft(parsedProposal, context);
+    const validatedProposal: AiProposalDraft = {
+      ...parsedProposal,
+      executable: false,
+      validationStatus: validationResult.status,
+      validationIssues: validationResult.issues,
+    };
+    const validatedParseResult = {
+      ...parseResult,
+      proposal: validatedProposal,
+    };
+
+    return createPlanResponse({
+      providerConfig,
+      proposal: validatedProposal,
+      generationStatus: "validated",
+      rawModelText,
+      parseResult: validatedParseResult,
+      validationResult,
+      previewResult: {
+        status: validationResult.valid ? "previewable" : "blocked",
+        items: [],
+        issues: validationResult.issues.map((issue) => issue.message),
+      },
+      applyState: validationResult.valid ? "preview_ready" : "blocked",
+      result: {
+        kind: "scene_proposal",
+        proposal: validatedProposal,
+        parseResult: validatedParseResult,
+        validationResult,
+        rawModelText,
+      },
+      message: "OpenInfer proposal parsed and validated for display only. No scene changes were applied.",
+    });
+  }
+
+  if (requestIntent === "assistant") {
+    const assistantMessage = extractAssistantMessageFromMalformedOutput(rawModelText);
+
+    return createPlanResponse({
+      providerConfig,
+      proposal,
+      generationStatus: "assistant_message",
+      rawModelText,
+      result: {
+        kind: "assistant_message",
+        message: assistantMessage,
+        reason: "non_scene_request",
+        rawModelText,
+      },
+      message: assistantMessage,
+    });
+  }
+
+  const responseProposal = createRawOutputProposal(proposal, parseResult.status);
+
+  return createPlanResponse({
+    providerConfig,
+    proposal: responseProposal,
+    generationStatus: "parse_error",
+    rawModelText,
+    parseResult,
+    result: {
+      kind: "scene_proposal",
+      proposal: responseProposal,
+      parseResult,
+      rawModelText,
+    },
+    applyState: "blocked",
+    message: "OpenInfer raw output could not be parsed as a proposal. No scene changes were applied.",
+  });
+}
+
+function createDeterministicPlanResponse({
+  context,
+  proposal,
+  providerConfig,
+  prompt,
+}: {
+  context: AiContextPacket;
+  proposal: AiProposalDraft;
+  providerConfig: ReturnType<typeof getOpenInferConfig>;
+  prompt: string;
+}): AiPlanResponse | null {
+  const treeResponse = createDeterministicTreeResponse({ context, proposal, providerConfig, prompt });
+
+  if (treeResponse) {
+    return treeResponse;
+  }
+
+  const materialId = getRequestedMaterialId(prompt, context);
+  const selection = context.selection.selection;
+
+  if (!materialId || selection.type !== "component") {
+    return null;
+  }
+
+  const object = context.scene.objects.find((item) => item.objectId === selection.objectId);
+  const component = object?.components.find((item) => item.componentId === selection.componentId);
+
+  if (!object || !component) {
+    return null;
+  }
+
+  const recoveredProposal: AiProposalDraft = {
+    ...proposal,
+    proposalId: `proposal_${crypto.randomUUID()}`,
+    summary: `Recolor ${object.name}/${component.name} to ${materialName(materialId, context)}.`,
+    affectedTargets: [
+      {
+        kind: "component",
+        objectId: object.objectId,
+        componentId: component.componentId,
+        expectedTargetVersion: component.version,
+      },
+    ],
+    operations: [
+      {
+        operationId: `op_${crypto.randomUUID()}`,
+        type: "setComponentMaterial",
+        ownershipMode: "object_component",
+        expectedSceneRevision: context.scene.revision,
+        affectedTargets: [
+          {
+            kind: "component",
+            objectId: object.objectId,
+            componentId: component.componentId,
+            expectedTargetVersion: component.version,
+          },
+        ],
+        reason: `User requested recoloring the selected component to ${materialName(materialId, context)}.`,
+        destructive: false,
+        requiresUserConfirmation: false,
+        objectId: object.objectId,
+        componentId: component.componentId,
+        expectedTargetVersion: component.version,
+        toMaterialId: materialId,
+      },
+    ],
+    preview: {
+      risk: "low",
+      confidence: 0.95,
+      estimatedVoxelChanges: component.voxelCount ?? 1,
+      destructiveChange: false,
+      requiresUserConfirmation: false,
+    },
+    validationStatus: "not_validated",
+    validationIssues: [],
+  };
+  const validationResult = validateAiProposalDraft(recoveredProposal, context);
+
+  return createPlanResponse({
+    providerConfig,
+    proposal: recoveredProposal,
+    generationStatus: "validated",
+    rawModelText: "deterministic_recolor_recovery",
+    validationResult,
+    previewResult: {
+      status: validationResult.valid ? "previewable" : "blocked",
+      items: [],
+      issues: validationResult.issues.map((issue) => issue.message),
+    },
+    applyState: validationResult.valid ? "preview_ready" : "blocked",
+    result: {
+      kind: "scene_proposal",
+      proposal: recoveredProposal,
+      parseResult: {
+        status: "parsed_not_validated",
+        rawModelText: "deterministic_recolor_recovery",
+        proposal: recoveredProposal,
+      },
+      validationResult,
+      rawModelText: "deterministic_recolor_recovery",
+    },
+    message: "Created a previewable recolor proposal from the selected component.",
+  });
+}
+
+function createDeterministicTreeResponse({
+  context,
+  proposal,
+  providerConfig,
+  prompt,
+}: {
+  context: AiContextPacket;
+  proposal: AiProposalDraft;
+  providerConfig: ReturnType<typeof getOpenInferConfig>;
+  prompt: string;
+}): AiPlanResponse | null {
+  const normalizedPrompt = prompt.toLowerCase();
+
+  if (!/\b(add|create|place|put|make)\b/.test(normalizedPrompt) || !/\btree\b/.test(normalizedPrompt)) {
+    return null;
+  }
+
+  const selection = context.selection.selection;
+  const selectedObjectId = selection.type === "object" || selection.type === "component"
+    ? selection.objectId
+    : undefined;
+  const selectedObject = selectedObjectId
+    ? context.scene.objects.find((object) => object.objectId === selectedObjectId)
+    : undefined;
+
+  if (!selectedObject) {
+    return null;
+  }
+
+  const offsetX = normalizedPrompt.includes("left") ? -5 : 5;
+  const transform = {
+    position: [selectedObject.transform?.position[0] ?? 0, selectedObject.transform?.position[1] ?? 0, selectedObject.transform?.position[2] ?? 0] as [number, number, number],
+    rotation: [0, 0, 0] as [number, number, number],
+    scale: [1, 1, 1] as [number, number, number],
+  };
+  transform.position = [transform.position[0] + offsetX, transform.position[1], transform.position[2]];
+  const recoveredProposal: AiProposalDraft = {
+    ...proposal,
+    proposalId: `proposal_${crypto.randomUUID()}`,
+    summary: `Add a small oak tree ${offsetX < 0 ? "left" : "right"} of ${selectedObject.name}.`,
+    affectedTargets: [
+      {
+        kind: "object",
+        objectId: selectedObject.objectId,
+        expectedTargetVersion: selectedObject.version,
+      },
+    ],
+    operations: [
+      {
+        operationId: `op_${crypto.randomUUID()}`,
+        type: "createObject",
+        ownershipMode: "new_object",
+        expectedSceneRevision: context.scene.revision,
+        affectedTargets: [
+          {
+            kind: "object",
+            objectId: selectedObject.objectId,
+            expectedTargetVersion: selectedObject.version,
+          },
+        ],
+        reason: `User requested a tree ${offsetX < 0 ? "left" : "right"} of ${selectedObject.name}.`,
+        destructive: false,
+        requiresUserConfirmation: false,
+        newObjectId: `ai_tree_${crypto.randomUUID().slice(0, 8)}`,
+        name: "AI proposed oak tree",
+        templateId: "tpl_tree_oak_small",
+        transform,
+      },
+    ],
+    preview: {
+      risk: "low",
+      confidence: 0.95,
+      estimatedVoxelChanges: 0,
+      destructiveChange: false,
+      requiresUserConfirmation: false,
+    },
+    validationStatus: "not_validated",
+    validationIssues: [],
+  };
+  const validationResult = validateAiProposalDraft(recoveredProposal, context);
+
+  return createPlanResponse({
+    providerConfig,
+    proposal: recoveredProposal,
+    generationStatus: "validated",
+    rawModelText: "deterministic_tree_recovery",
+    validationResult,
+    previewResult: {
+      status: validationResult.valid ? "previewable" : "blocked",
+      items: [],
+      issues: validationResult.issues.map((issue) => issue.message),
+    },
+    applyState: validationResult.valid ? "preview_ready" : "blocked",
+    result: {
+      kind: "scene_proposal",
+      proposal: recoveredProposal,
+      parseResult: {
+        status: "parsed_not_validated",
+        rawModelText: "deterministic_tree_recovery",
+        proposal: recoveredProposal,
+      },
+      validationResult,
+      rawModelText: "deterministic_tree_recovery",
+    },
+    message: "Created a previewable tree placement proposal from the selected object.",
+  });
+}
+
+function createStreamingFinalResponse(planResponse: AiPlanResponse): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(`event: final\ndata: ${JSON.stringify(planResponse)}\n\n`));
+      controller.close();
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Cache-Control": "no-store",
+      "Content-Type": "text/event-stream; charset=utf-8",
+      Connection: "keep-alive",
+    },
+  });
+}
+
+function getRequestedMaterialId(prompt: string, context: AiContextPacket): string | null {
+  const normalizedPrompt = prompt.toLowerCase();
+
+  if (!/\b(make|turn|paint|color|recolor|change)\b/.test(normalizedPrompt)) {
+    return null;
+  }
+
+  const colorMap: Record<string, string> = {
+    pink: "mat_leaf_pink",
+    purple: "mat_purple",
+    green: "mat_leaf_green",
+    red: "mat_roof_red",
+    dark: "mat_roof_dark",
+    brown: "mat_trunk_brown",
+    blue: "mat_water_blue",
+  };
+
+  for (const [color, materialId] of Object.entries(colorMap)) {
+    if (normalizedPrompt.includes(color) && context.scene.palette.some((material) => material.materialId === materialId)) {
+      return materialId;
+    }
+  }
+
+  return null;
+}
+
+function materialName(materialId: string, context: AiContextPacket): string {
+  return context.scene.palette.find((material) => material.materialId === materialId)?.name ?? materialId;
+}
+
+function createStreamingPlanResponse({
+  context,
+  openInferRequest,
+  proposal,
+  providerConfig,
+  requestIntent,
+}: {
+  context: AiContextPacket;
+  openInferRequest: Parameters<typeof streamOpenInferText>[0];
+  proposal: AiProposalDraft;
+  providerConfig: ReturnType<typeof getOpenInferConfig>;
+  requestIntent: AiRequestIntent;
+}): Response {
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let rawModelText = "";
+
+      function send(event: string, data: unknown) {
+        controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+      }
+
+      try {
+        send("status", { message: "Connecting to OpenInfer...", status: "connecting" });
+        send("progress", { message: "Reading scene context..." });
+        send("progress", { message: "Generating response..." });
+        const textStream = await streamOpenInferText(openInferRequest);
+        const reader = textStream.getReader();
+
+        send("status", { message: "OpenInfer is working...", status: "streaming" });
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+
+            if (done) {
+              break;
+            }
+
+            rawModelText += value;
+            send("delta", { text: value });
+          }
+        } finally {
+          reader.releaseLock();
+        }
+
+        send("progress", { message: "Parsing model response..." });
+        const finalResponse = createFinalModelResponse({
+          context,
+          proposal,
+          providerConfig,
+          rawModelText,
+          requestIntent,
+        });
+        if (finalResponse.result?.kind === "scene_proposal") {
+          send("progress", { message: "Validating proposal..." });
+        }
+        send("final", finalResponse);
+        controller.close();
+      } catch (error) {
+        send("error", {
+          message: error instanceof Error ? error.message : "OpenInfer streaming request failed.",
+        });
+        controller.close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Cache-Control": "no-store",
+      "Content-Type": "text/event-stream; charset=utf-8",
+      Connection: "keep-alive",
+    },
+  });
 }
 
 function parsePlanRequest(body: unknown): { request: AiPlanRequest } | { error: string } {
@@ -363,16 +753,16 @@ function parsePlanRequest(body: unknown): { request: AiPlanRequest } | { error: 
     return { error: "mode must be plan or build when provided." };
   }
 
-  if (routeBody.mode === "build") {
-    return { error: "Build Mode is future-only. Use plan mode for non-executing proposals." };
-  }
-
   if (routeBody.providerMode !== undefined && routeBody.providerMode !== "scaffold" && routeBody.providerMode !== "openinfer") {
     return { error: "providerMode must be scaffold or openinfer when provided." };
   }
 
   if (routeBody.requestId !== undefined && typeof routeBody.requestId !== "string") {
     return { error: "requestId must be a string when provided." };
+  }
+
+  if (routeBody.stream !== undefined && typeof routeBody.stream !== "boolean") {
+    return { error: "stream must be a boolean when provided." };
   }
 
   if (routeBody.context !== undefined && (!isObject(routeBody.context) || Array.isArray(routeBody.context))) {
@@ -389,6 +779,7 @@ function parsePlanRequest(body: unknown): { request: AiPlanRequest } | { error: 
       mode: (routeBody.mode as AiRequestMode | undefined) ?? "plan",
       providerMode: routeBody.providerMode === "openinfer" ? "openinfer" : "scaffold",
       requestId: routeBody.requestId,
+      stream: routeBody.stream,
       context: routeBody.context,
     },
   };
@@ -398,12 +789,12 @@ function createPromptContext(
   request: AiPlanRequest,
   defaults: { model: string; requestId: string; sceneId: string; sceneRevision: number },
 ): AiContextPacket {
-  return {
+  const context: AiContextPacket = {
     requestId: defaults.requestId,
     createdAt: new Date().toISOString(),
     provider: "OpenInfer",
     model: defaults.model,
-    mode: "plan",
+    mode: request.mode ?? "plan",
     manualMode: request.context?.manualMode ?? "assist",
     userPrompt: request.prompt,
     workspace: request.context?.workspace ?? {
@@ -416,7 +807,7 @@ function createPromptContext(
     editor: request.context?.editor ?? {
       activeToolId: "assist",
       manualMode: "assist",
-      requestMode: "plan",
+      requestMode: request.mode ?? "plan",
     },
     scene: request.context?.scene ?? {
       sceneId: defaults.sceneId,
@@ -427,6 +818,7 @@ function createPromptContext(
     },
     selection: request.context?.selection ?? { selection: { type: "none" } },
     selectedTarget: request.context?.selectedTarget,
+    conversation: request.context?.conversation,
     availableActions: request.context?.availableActions ?? [],
     availableTemplates: request.context?.availableTemplates ?? [],
     constraints: request.context?.constraints ?? {
@@ -439,6 +831,23 @@ function createPromptContext(
       forbiddenActions: ["deleteObject", "removeComponent", "removeVoxels", "replaceVoxels"],
     },
   };
+
+  return {
+    ...context,
+    scene: {
+      ...context.scene,
+      palette: mergeDefaultMaterials(context.scene.palette),
+    },
+  };
+}
+
+function mergeDefaultMaterials(palette: AiContextPacket["scene"]["palette"]): AiContextPacket["scene"]["palette"] {
+  const materialIds = new Set(palette.map((material) => material.materialId));
+
+  return [
+    ...palette,
+    ...defaultMaterials.filter((material) => !materialIds.has(material.materialId)),
+  ];
 }
 
 async function readTextStream(stream: ReadableStream<string>): Promise<string> {

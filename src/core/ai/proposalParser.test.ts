@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseAiProposalDraft } from "./proposalParser.ts";
+import { parseAiModelResponse, parseAiProposalDraft } from "./proposalParser.ts";
 
 test("parseAiProposalDraft parses non-executing proposals", () => {
   const result = parseAiProposalDraft(JSON.stringify(createProposal({ validationStatus: undefined })));
@@ -31,6 +31,47 @@ test("parseAiProposalDraft reports malformed JSON", () => {
 
   assert.equal(result.status, "parse_error");
   assert.match(result.error?.message ?? "", /JSON object/);
+});
+
+test("parseAiModelResponse parses assistant messages", () => {
+  const result = parseAiModelResponse(JSON.stringify({
+    type: "assistant_message",
+    message: "This is not a scene edit.",
+    reason: "non_scene_request",
+  }));
+
+  assert.equal(result.kind, "assistant_message");
+
+  if (result.kind === "assistant_message") {
+    assert.equal(result.message, "This is not a scene edit.");
+    assert.equal(result.reason, "non_scene_request");
+  }
+});
+
+test("parseAiModelResponse treats plain text as assistant text", () => {
+  const result = parseAiModelResponse("I can help with scene edits.");
+
+  assert.equal(result.kind, "assistant_message");
+
+  if (result.kind === "assistant_message") {
+    assert.equal(result.message, "I can help with scene edits.");
+    assert.equal(result.reason, "provider_text");
+  }
+});
+
+test("parseAiModelResponse keeps malformed proposals as scene proposal errors", () => {
+  const result = parseAiModelResponse(JSON.stringify({
+    ...createProposal(),
+    nonExecutableNotes: "No scene changes.",
+    requiredValidation: false,
+    preview: false,
+  }));
+
+  assert.equal(result.kind, "scene_proposal");
+
+  if (result.kind === "scene_proposal") {
+    assert.equal(result.parseResult.status, "parse_error");
+  }
 });
 
 function createProposal(overrides: Record<string, unknown> = {}) {

@@ -2,6 +2,7 @@
   "name": "voxforge",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -12,15 +13,11 @@
   "dependencies": {
     "@react-three/drei": "^10.7.7",
     "@react-three/fiber": "^9.6.1",
-    "clsx": "^2.1.1",
     "lucide-react": "^1.21.0",
-    "nanoid": "^5.1.14",
     "next": "16.2.9",
     "react": "19.2.4",
     "react-dom": "19.2.4",
-    "three": "^0.184.0",
-    "zod": "^4.4.3",
-    "zustand": "^5.0.14"
+    "three": "^0.184.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",

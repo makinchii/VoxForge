@@ -66,14 +66,14 @@ export async function POST(request: Request): Promise<Response> {
   const scope = getScope(parsed.request.context) ?? "whole_scene";
   const requestIntent = classifyAiRequestIntent(parsed.request.prompt);
 
-  const proposal = createScaffoldProposal({
+  const proposal = createEmptyProposal({
     mode: parsed.request.mode ?? "plan",
     requestId,
     model: providerConfig.model,
     sceneId,
     sceneRevision,
     scope,
-    summary: "Non-executing AI planning scaffold created. No scene changes were applied.",
+    summary: "AI planning response prepared. No scene changes were applied.",
   });
 
   if (parsed.request.providerMode === "openinfer") {
@@ -165,8 +165,8 @@ export async function POST(request: Request): Promise<Response> {
     createPlanResponse({
       providerConfig,
       proposal,
-      generationStatus: "scaffold",
-      message: "Returned a non-executing proposal scaffold. No scene changes were applied.",
+      generationStatus: "local",
+      message: "Returned a local planning response. No scene changes were applied.",
     }),
     {
       headers: {
@@ -176,7 +176,7 @@ export async function POST(request: Request): Promise<Response> {
   );
 }
 
-function createScaffoldProposal({
+function createEmptyProposal({
   requestId,
   model,
   mode,
@@ -203,7 +203,7 @@ function createScaffoldProposal({
     executable: false,
     summary,
     assumptions: [
-      "This route currently returns a deterministic scaffold response instead of model-generated operations.",
+      "The local fallback does not generate scene operations.",
       "Any future operations must be validated by VoxForge before preview or application.",
     ],
     warnings: [
@@ -753,8 +753,8 @@ function parsePlanRequest(body: unknown): { request: AiPlanRequest } | { error: 
     return { error: "mode must be plan or build when provided." };
   }
 
-  if (routeBody.providerMode !== undefined && routeBody.providerMode !== "scaffold" && routeBody.providerMode !== "openinfer") {
-    return { error: "providerMode must be scaffold or openinfer when provided." };
+  if (routeBody.providerMode !== undefined && routeBody.providerMode !== "local" && routeBody.providerMode !== "openinfer") {
+    return { error: "providerMode must be local or openinfer when provided." };
   }
 
   if (routeBody.requestId !== undefined && typeof routeBody.requestId !== "string") {
@@ -777,7 +777,7 @@ function parsePlanRequest(body: unknown): { request: AiPlanRequest } | { error: 
     request: {
       prompt: routeBody.prompt,
       mode: (routeBody.mode as AiRequestMode | undefined) ?? "plan",
-      providerMode: routeBody.providerMode === "openinfer" ? "openinfer" : "scaffold",
+      providerMode: routeBody.providerMode === "openinfer" ? "openinfer" : "local",
       requestId: routeBody.requestId,
       stream: routeBody.stream,
       context: routeBody.context,

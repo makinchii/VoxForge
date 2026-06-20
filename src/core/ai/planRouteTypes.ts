@@ -5,7 +5,7 @@ import type { AiGenerationStatus, AiProposalParseResult, AiProviderErrorMetadata
 import type { AiProposalDraft } from "./proposalTypes";
 import type { AiProposalValidationResult } from "./proposalValidationTypes";
 
-export type AiPlanProviderMode = "scaffold" | "openinfer";
+export type AiPlanProviderMode = "local" | "openinfer";
 
 export type AiPlanRequest = {
   prompt: string;

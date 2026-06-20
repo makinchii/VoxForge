@@ -1,7 +1,7 @@
 import type { AiProposalDraft } from "./proposalTypes";
 
 export type AiGenerationStatus =
-  | "scaffold"
+  | "local"
   | "provider_unconfigured"
   | "provider_error"
   | "provider_raw_output"
